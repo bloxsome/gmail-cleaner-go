@@ -101,14 +101,14 @@ func (s *Service) DownloadEmailsBackground(ctx context.Context, senders []string
 			bodyVal := truncateRunes(extractEmailBody(msg.Payload), maxBodyRunes)
 
 			rows = append(rows, []string{
-				msg.Id,
-				msg.ThreadId,
-				fromVal,
-				subjectVal,
-				dateVal,
-				labelsVal,
-				snippetVal,
-				bodyVal,
+				sanitizeCSVCell(msg.Id),
+				sanitizeCSVCell(msg.ThreadId),
+				sanitizeCSVCell(fromVal),
+				sanitizeCSVCell(subjectVal),
+				sanitizeCSVCell(dateVal),
+				sanitizeCSVCell(labelsVal),
+				sanitizeCSVCell(snippetVal),
+				sanitizeCSVCell(bodyVal),
 			})
 		}
 
@@ -235,4 +235,25 @@ func truncateRunes(s string, maxLen int) string {
 		return s
 	}
 	return string(r[:maxLen])
+}
+
+// sanitizeCSVCell neutralizes spreadsheet formula injection (CSV/DDE injection)
+// by prefixing cells whose first non-whitespace character (or first byte) could
+// be evaluated as a formula in spreadsheet applications.
+func sanitizeCSVCell(s string) string {
+	if s == "" {
+		return s
+	}
+	first := s[0]
+	if first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r' {
+		return "'" + s
+	}
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	if trimmed != "" {
+		c := trimmed[0]
+		if c == '=' || c == '+' || c == '-' || c == '@' {
+			return "'" + s
+		}
+	}
+	return s
 }

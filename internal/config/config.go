@@ -20,12 +20,15 @@ type Settings struct {
 	AppName           string
 	AppVersion        string
 	Debug             bool
+	BindHost          string
 	Port              int
 	PortExplicit      bool
 	OAuthPort         int
 	OAuthExternalPort *int
 	WebAuth           bool
 	OAuthHost         string
+	AllowedHosts      []string
+	AuthToken         string
 	CredentialsFile   string
 	TokenFile         string
 	Scopes            []string
@@ -45,13 +48,23 @@ func LoadFromEnv(dataDir string) (*Settings, error) {
 		AppName:         envOrDefault("APP_NAME", "Gmail Cleaner"),
 		AppVersion:      envOrDefault("APP_VERSION", "1.0.0"),
 		Debug:           parseBool(os.Getenv("DEBUG")),
+		BindHost:        envOrDefault("BIND_HOST", "127.0.0.1"),
 		Port:            8766,
 		OAuthPort:       8767,
 		WebAuth:         parseBool(os.Getenv("WEB_AUTH")),
 		OAuthHost:       envOrDefault("OAUTH_HOST", "localhost"),
+		AuthToken:       strings.TrimSpace(os.Getenv("AUTH_TOKEN")),
 		CredentialsFile: envOrDefault("CREDENTIALS_FILE", "credentials.json"),
 		TokenFile:       envOrDefault("TOKEN_FILE", "token.json"),
 		Scopes:          append([]string(nil), DefaultScopes...),
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("ALLOWED_HOSTS")); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if h := strings.TrimSpace(part); h != "" {
+				s.AllowedHosts = append(s.AllowedHosts, h)
+			}
+		}
 	}
 
 	if raw, ok := os.LookupEnv("PORT"); ok && strings.TrimSpace(raw) != "" {
@@ -100,7 +113,47 @@ func (s *Settings) BindAddress() string {
 	if s.WebAuth {
 		return "0.0.0.0"
 	}
-	return "localhost"
+	return "127.0.0.1"
+}
+
+// IsLoopbackBind reports whether BindHost is a loopback address.
+func (s *Settings) IsLoopbackBind() bool {
+	switch strings.ToLower(strings.TrimSpace(s.BindHost)) {
+	case "", "127.0.0.1", "localhost", "::1", "[::1]":
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowedHostValues returns the set of permitted HTTP Host header values (lowercased).
+func (s *Settings) AllowedHostValues() map[string]bool {
+	allowed := make(map[string]bool)
+	portStr := strconv.Itoa(s.Port)
+	addHost := func(h string) {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			return
+		}
+		allowed[h] = true
+		if !strings.Contains(h, ":") {
+			allowed[h+":"+portStr] = true
+		}
+	}
+	addHost("localhost")
+	addHost("127.0.0.1")
+	allowed["[::1]"] = true
+	allowed["[::1]:"+portStr] = true
+	if s.OAuthHost != "" {
+		addHost(s.OAuthHost)
+	}
+	if !s.IsLoopbackBind() && s.BindHost != "0.0.0.0" && s.BindHost != "::" {
+		addHost(s.BindHost)
+	}
+	for _, h := range s.AllowedHosts {
+		addHost(h)
+	}
+	return allowed
 }
 
 // ResolveTokenPath enforces Docker /app/data persistence and path-traversal

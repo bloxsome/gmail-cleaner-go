@@ -2,8 +2,8 @@ services:
   gmail-cleaner:
     build: .
     ports:
-      - "8766:8766" # Web UI
-      - "8767:8767" # OAuth callback
+      - "127.0.0.1:8766:8766" # Web UI (loopback-only by default)
+      - "127.0.0.1:8767:8767" # OAuth callback (loopback-only by default)
     volumes:
       - ./credentials.json:/app/credentials.json:ro
       - ./data:/app/data

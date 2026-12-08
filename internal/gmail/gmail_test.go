@@ -883,3 +883,24 @@ func TestDownloadEmailsBackground(t *testing.T) {
 		t.Errorf("expected body truncated to 50000, got %d", len(records[2][7]))
 	}
 }
+
+func TestSanitizeCSVCell(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"Normal Subject", "Normal Subject"},
+		{"=HYPERLINK(\"http://evil.example\")", "'=HYPERLINK(\"http://evil.example\")"},
+		{"+1+1", "'+1+1"},
+		{"-2+3", "'-2+3"},
+		{"@SUM(A1:A2)", "'@SUM(A1:A2)"},
+		{"\t=1+1", "'\t=1+1"},
+		{"  =CMD()", "'  =CMD()"},
+	}
+	for _, tc := range cases {
+		if got := sanitizeCSVCell(tc.in); got != tc.want {
+			t.Errorf("sanitizeCSVCell(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

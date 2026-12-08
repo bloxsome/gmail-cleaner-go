@@ -20,6 +20,7 @@ RUN apk add --no-cache ca-certificates \
 WORKDIR /app
 
 ENV WEB_AUTH=true
+ENV BIND_HOST=0.0.0.0
 
 COPY --from=builder /out/gmail-cleaner /usr/local/bin/gmail-cleaner
 

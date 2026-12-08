@@ -6,11 +6,11 @@ Everything runs locally on your machine with embedded web assets (`//go:embed`) 
 
 ## Features
 
-- **Bulk Unsubscribe**: Scans headers (`List-Unsubscribe`, `List-Unsubscribe-Post`) and message bodies for unsubscribe links with RFC 8058 one-click POST support and SSRF-safe URL validation.
+- **Bulk Unsubscribe**: Scans `List-Unsubscribe` and `List-Unsubscribe-Post` headers for unsubscribe links with RFC 8058 one-click POST support and SSRF-safe URL validation.
 - **Bulk Delete & Sender Scan**: Groups emails by sender with counts, sizes, and date ranges for single-sender or multi-sender deletion (moves to Trash).
 - **Mark Read / Archive / Mark Important**: Bulk inbox triage with Gmail query filters (`older_than`, date range, `larger_than`, `category`, `sender`, `label`).
 - **Label Management**: Create, delete, apply, and remove Gmail labels across selected senders.
-- **CSV Export**: Download email metadata backups for selected senders as UTF-8 CSV.
+- **CSV Export**: Download email backups for selected senders as UTF-8 CSV (formula-like cells starting with `=`, `+`, `-`, `@` are prefixed with `'` to mitigate spreadsheet formula injection; exported email content should still be treated as untrusted).
 - **Single Static Binary**: Zero runtime dependencies; HTML, CSS, and JS assets are embedded directly into the binary.
 
 ## Prerequisites & OAuth Setup
@@ -56,7 +56,10 @@ Open `http://localhost:8766`. When running in Docker, `WEB_AUTH=true` is enabled
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `BIND_HOST` | `127.0.0.1` | Web UI / API bind address (`127.0.0.1` loopback-only by default; remote binds require `AUTH_TOKEN`) |
 | `PORT` | `8766` | Web UI / API listen port (setting this disables auto-opening the browser) |
+| `AUTH_TOKEN` | *(unset)* | Optional bearer/login token required for authenticated remote access |
+| `ALLOWED_HOSTS` | *(unset)* | Optional comma-separated additional `Host` header values permitted (DNS-rebinding protection) |
 | `OAUTH_PORT` | `8767` | Local OAuth callback server listen port |
 | `OAUTH_EXTERNAL_PORT` | *(same as `OAUTH_PORT`)* | External port used in the OAuth redirect URI (useful behind port mapping) |
 | `OAUTH_HOST` | `localhost` | Hostname used in the OAuth redirect URI |

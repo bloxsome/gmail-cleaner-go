@@ -12,11 +12,14 @@ func clearConfigEnv(t *testing.T) {
 		"APP_NAME",
 		"APP_VERSION",
 		"DEBUG",
+		"BIND_HOST",
 		"PORT",
 		"OAUTH_PORT",
 		"OAUTH_EXTERNAL_PORT",
 		"WEB_AUTH",
 		"OAUTH_HOST",
+		"ALLOWED_HOSTS",
+		"AUTH_TOKEN",
 		"CREDENTIALS_FILE",
 		"TOKEN_FILE",
 	}
@@ -48,8 +51,11 @@ func TestLoadFromEnv_Defaults(t *testing.T) {
 	if s.OAuthPort != 8767 || s.OAuthExternalPort != nil || s.RedirectPort() != 8767 {
 		t.Fatalf("unexpected OAuth port defaults: port=%d ext=%v redirect=%d", s.OAuthPort, s.OAuthExternalPort, s.RedirectPort())
 	}
-	if s.WebAuth || s.BindAddress() != "localhost" {
-		t.Fatalf("expected WebAuth=false and BindAddress=localhost, got %v %q", s.WebAuth, s.BindAddress())
+	if s.BindHost != "127.0.0.1" || !s.IsLoopbackBind() {
+		t.Fatalf("expected default BindHost=127.0.0.1, got %q", s.BindHost)
+	}
+	if s.WebAuth || s.BindAddress() != "127.0.0.1" {
+		t.Fatalf("expected WebAuth=false and BindAddress=127.0.0.1, got %v %q", s.WebAuth, s.BindAddress())
 	}
 	if s.OAuthHost != "localhost" {
 		t.Fatalf("expected OAuthHost=localhost, got %q", s.OAuthHost)

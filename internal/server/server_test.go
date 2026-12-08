@@ -144,7 +144,13 @@ func (m *mockGmailService) DownloadEmailsBackground(ctx context.Context, senders
 
 func newTestServer(t *testing.T) (*Server, *state.AppState, *mockAuthService, *mockGmailService) {
 	t.Helper()
-	cfg := &config.Settings{AppName: "Gmail Cleaner", AppVersion: "1.2.3"}
+	cfg := &config.Settings{
+		AppName:    "Gmail Cleaner",
+		AppVersion: "1.2.3",
+		BindHost:   "127.0.0.1",
+		Port:       8766,
+		OAuthHost:  "localhost",
+	}
 	st := state.New()
 	authSvc := &mockAuthService{
 		authStatus: models.AuthStatus{Email: models.StrPtr("user@example.com"), LoggedIn: true},
@@ -177,13 +183,49 @@ func newTestServer(t *testing.T) (*Server, *state.AppState, *mockAuthService, *m
 	return srv, st, authSvc, gmailSvc
 }
 
+var csrfMetaRe = regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)">`)
+
+func initTestSession(srv http.Handler) (*http.Cookie, string) {
+	r := httptest.NewRequest(http.MethodGet, "http://localhost:8766/", nil)
+	r.Host = "localhost:8766"
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, r)
+
+	var cookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			cookie = c
+			break
+		}
+	}
+	var csrf string
+	if m := csrfMetaRe.FindStringSubmatch(w.Body.String()); len(m) == 2 {
+		csrf = m[1]
+	}
+	return cookie, csrf
+}
+
 func doRequest(srv http.Handler, method, target, body string) *httptest.ResponseRecorder {
 	var r *http.Request
 	if body != "" {
-		r = httptest.NewRequest(method, target, bytes.NewBufferString(body))
+		r = httptest.NewRequest(method, "http://localhost:8766"+target, bytes.NewBufferString(body))
 		r.Header.Set("Content-Type", "application/json")
 	} else {
-		r = httptest.NewRequest(method, target, nil)
+		r = httptest.NewRequest(method, "http://localhost:8766"+target, nil)
+		if requiresJSONContentType(method, target) {
+			r.Header.Set("Content-Type", "application/json")
+		}
+	}
+	r.Host = "localhost:8766"
+	if strings.HasPrefix(target, "/api/") {
+		cookie, csrf := initTestSession(srv)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if isStateChangingMethod(method) {
+			r.Header.Set("Origin", "http://localhost:8766")
+			r.Header.Set(csrfHeaderName, csrf)
+		}
 	}
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, r)

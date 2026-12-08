@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -53,6 +54,7 @@ type GmailService interface {
 type indexTemplateData struct {
 	CacheBust string
 	Version   string
+	CSRFToken string
 }
 
 // Server serves the Gmail Cleaner web UI and JSON API.
@@ -62,9 +64,14 @@ type Server struct {
 	auth      AuthService
 	gmail     GmailService
 	mux       *http.ServeMux
+	handler   http.Handler
 	indexTmpl *template.Template
 	cacheBust string
 	version   string
+	sessions  *sessionStore
+	appCtx    context.Context
+	opsMu     sync.Mutex
+	activeOps map[string]bool
 }
 
 // New constructs a configured HTTP Server with all UI, static, action, and status routes.
@@ -93,15 +100,26 @@ func New(cfg *config.Settings, st *state.AppState, authSvc AuthService, gmailSvc
 		indexTmpl: tmpl,
 		version:   version,
 		cacheBust: fmt.Sprintf("%s-%d", version, time.Now().UTC().Unix()),
+		sessions:  newSessionStore(),
+		appCtx:    context.Background(),
+		activeOps: make(map[string]bool),
 	}
 
 	s.registerRoutes(staticFS)
+	s.handler = s.securityMiddleware(s.mux)
 	return s, nil
+}
+
+// SetAppContext configures the cancellable context used for background Gmail operations.
+func (s *Server) SetAppContext(ctx context.Context) {
+	if ctx != nil {
+		s.appCtx = ctx
+	}
 }
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.handler.ServeHTTP(w, r)
 }
 
 func (s *Server) registerRoutes(staticFS fs.FS) {
@@ -147,16 +165,28 @@ func (s *Server) registerRoutes(staticFS fs.FS) {
 // --- UI Handler ---
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	_, csrfToken, ok := s.ensureSession(w, r)
+	if !ok {
+		return
+	}
+	// Strip ?token=... from the browser URL after setting the HttpOnly session cookie.
+	if r.URL.Query().Get("token") != "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
 	var buf bytes.Buffer
 	data := indexTemplateData{
 		CacheBust: s.cacheBust,
 		Version:   s.version,
+		CSRFToken: csrfToken,
 	}
 	if err := s.indexTmpl.Execute(&buf, data); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to render page")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
 }
@@ -183,13 +213,25 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go s.gmail.ScanEmails(context.Background(), limit, req.Filters)
+	release, ok := s.tryStartOp("scan")
+	if !ok {
+		writeError(w, http.StatusConflict, "A scan operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.ScanEmails(s.appCtx, limit, req.Filters)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
 func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
+	if sid := sessionIDFromContext(r.Context()); sid != "" {
+		s.state.SetPendingAuthOwner(sid)
+	}
 	go func() {
-		_, _ = s.auth.GetGmailClient(context.Background())
+		_, _ = s.auth.GetGmailClient(s.appCtx)
 	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signing_in"})
 }
@@ -227,7 +269,16 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go s.gmail.MarkEmailsAsRead(context.Background(), count, req.Filters)
+	release, ok := s.tryStartOp("mark_read")
+	if !ok {
+		writeError(w, http.StatusConflict, "A mark-read operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.MarkEmailsAsRead(s.appCtx, count, req.Filters)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -251,7 +302,16 @@ func (s *Server) handleDeleteScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go s.gmail.ScanSendersForDelete(context.Background(), limit, req.Filters)
+	release, ok := s.tryStartOp("delete_scan")
+	if !ok {
+		writeError(w, http.StatusConflict, "A delete scan operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.ScanSendersForDelete(s.appCtx, limit, req.Filters)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -265,6 +325,10 @@ func (s *Server) handleDeleteEmails(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Sender email is required")
 		return
 	}
+	if len(req.Sender) > maxSenderLen {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Sender value exceeds maximum length of %d characters", maxSenderLen))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, s.gmail.DeleteEmailsBySender(r.Context(), req.Sender))
 }
@@ -275,8 +339,21 @@ func (s *Server) handleDeleteEmailsBulk(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	if err := validateSenders(req.Senders, false); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	go s.gmail.DeleteEmailsBulkBackground(context.Background(), req.Senders)
+	release, ok := s.tryStartOp("delete_bulk")
+	if !ok {
+		writeError(w, http.StatusConflict, "A bulk delete operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.DeleteEmailsBulkBackground(s.appCtx, req.Senders)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -286,8 +363,21 @@ func (s *Server) handleDownloadEmails(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	if err := validateSenders(req.Senders, false); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	go s.gmail.DownloadEmailsBackground(context.Background(), req.Senders)
+	release, ok := s.tryStartOp("download")
+	if !ok {
+		writeError(w, http.StatusConflict, "A download operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.DownloadEmailsBackground(s.appCtx, req.Senders)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -326,12 +416,21 @@ func (s *Server) handleApplyLabel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Label ID is required")
 		return
 	}
-	if len(req.Senders) == 0 {
-		writeError(w, http.StatusBadRequest, "At least one sender is required")
+	if err := validateSenders(req.Senders, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	go s.gmail.ApplyLabelToSendersBackground(context.Background(), req.LabelID, req.Senders)
+	release, ok := s.tryStartOp("label_op")
+	if !ok {
+		writeError(w, http.StatusConflict, "A label operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.ApplyLabelToSendersBackground(s.appCtx, req.LabelID, req.Senders)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -345,12 +444,21 @@ func (s *Server) handleRemoveLabel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Label ID is required")
 		return
 	}
-	if len(req.Senders) == 0 {
-		writeError(w, http.StatusBadRequest, "At least one sender is required")
+	if err := validateSenders(req.Senders, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	go s.gmail.RemoveLabelFromSendersBackground(context.Background(), req.LabelID, req.Senders)
+	release, ok := s.tryStartOp("label_op")
+	if !ok {
+		writeError(w, http.StatusConflict, "A label operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.RemoveLabelFromSendersBackground(s.appCtx, req.LabelID, req.Senders)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -360,12 +468,21 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if len(req.Senders) == 0 {
-		writeError(w, http.StatusBadRequest, "At least one sender is required")
+	if err := validateSenders(req.Senders, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	go s.gmail.ArchiveEmailsBackground(context.Background(), req.Senders)
+	release, ok := s.tryStartOp("archive")
+	if !ok {
+		writeError(w, http.StatusConflict, "An archive operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.ArchiveEmailsBackground(s.appCtx, req.Senders)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -375,8 +492,8 @@ func (s *Server) handleMarkImportant(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if len(req.Senders) == 0 {
-		writeError(w, http.StatusBadRequest, "At least one sender is required")
+	if err := validateSenders(req.Senders, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -385,7 +502,16 @@ func (s *Server) handleMarkImportant(w http.ResponseWriter, r *http.Request) {
 		important = *req.Important
 	}
 
-	go s.gmail.MarkImportantBackground(context.Background(), req.Senders, important)
+	release, ok := s.tryStartOp("important")
+	if !ok {
+		writeError(w, http.StatusConflict, "A mark-important operation is already in progress")
+		return
+	}
+
+	go func() {
+		defer release()
+		s.gmail.MarkImportantBackground(s.appCtx, req.Senders, important)
+	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
 }
 
@@ -404,7 +530,15 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWebAuthStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.auth.GetWebAuthStatus())
+	status := s.auth.GetWebAuthStatus()
+	if status.PendingAuthURL != nil {
+		owner := s.state.GetPendingAuthOwner()
+		sid := sessionIDFromContext(r.Context())
+		if owner == "" || sid == "" || owner != sid {
+			status.PendingAuthURL = nil
+		}
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handleUnreadCount(w http.ResponseWriter, r *http.Request) {

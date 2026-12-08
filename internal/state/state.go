@@ -20,6 +20,7 @@ type AppState struct {
 	deleteBulkStatus     models.DeleteBulkStatus
 	downloadStatus       models.DownloadStatus
 	pendingAuthURL       *string
+	pendingAuthOwner     string
 	oauthState           *string
 	labelOperationStatus models.LabelOperationStatus
 	archiveStatus        models.ArchiveStatus
@@ -71,10 +72,23 @@ func (s *AppState) SetPendingAuthURL(u *string) {
 	defer s.mu.Unlock()
 	if u == nil {
 		s.pendingAuthURL = nil
+		s.pendingAuthOwner = ""
 		return
 	}
 	v := *u
 	s.pendingAuthURL = &v
+}
+
+func (s *AppState) SetPendingAuthOwner(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingAuthOwner = sessionID
+}
+
+func (s *AppState) GetPendingAuthOwner() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.pendingAuthOwner
 }
 
 func (s *AppState) GetOAuthState() *string {

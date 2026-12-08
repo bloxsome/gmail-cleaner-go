@@ -31,6 +31,10 @@ func main() {
 	fmt.Println(cfg.AppName)
 	fmt.Println(strings.Repeat("=", 60))
 
+	if !cfg.IsLoopbackBind() && !cfg.WebAuth && cfg.AuthToken == "" {
+		log.Fatalf("Refusing to bind to non-loopback address %q without AUTH_TOKEN set. Set AUTH_TOKEN to enable authenticated remote access.", cfg.BindHost)
+	}
+
 	st := state.New()
 	authMgr := auth.NewManager(cfg, st)
 
@@ -50,14 +54,18 @@ func main() {
 
 	fmt.Printf("\n%s found!\n", cfg.CredentialsFile)
 
+	appCtx, appCancel := context.WithCancel(context.Background())
+	defer appCancel()
+
 	gmailSvc := gmail.NewService(st, authMgr.GetGmailClient)
 	srv, err := server.New(cfg, st, authMgr, gmailSvc)
 	if err != nil {
 		log.Fatalf("Failed to initialize HTTP server: %v", err)
 	}
+	srv.SetAppContext(appCtx)
 
-	url := fmt.Sprintf("http://localhost:%d", cfg.Port)
-	fmt.Printf("\nServer listening at: %s\n", url)
+	url := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
+	fmt.Printf("\nServer listening at: http://%s:%d\n", cfg.BindHost, cfg.Port)
 	fmt.Println("   (Keep this terminal open)")
 	fmt.Println("\n   Press Ctrl+C to stop")
 
@@ -69,9 +77,12 @@ func main() {
 	}
 
 	httpServer := &http.Server{
-		Addr:              fmt.Sprintf("0.0.0.0:%d", cfg.Port),
+		Addr:              fmt.Sprintf("%s:%d", cfg.BindHost, cfg.Port),
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -92,6 +103,7 @@ func main() {
 		}
 	case sig := <-sigCh:
 		fmt.Printf("\nReceived %s, shutting down gracefully...\n", sig)
+		appCancel()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(ctx); err != nil {
