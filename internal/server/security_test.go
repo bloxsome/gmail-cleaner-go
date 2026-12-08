@@ -264,6 +264,7 @@ func TestSignOutCancelsOpsWipesStateAndInvalidatesSession(t *testing.T) {
 	}
 
 	cookie, csrf := initTestSession(srv)
+	otherCookie, _ := initTestSession(srv)
 
 	// Start a background scan.
 	rScan := httptest.NewRequest(http.MethodPost, "http://localhost:8766/api/scan", bytes.NewBufferString(`{"limit":10}`))
@@ -279,7 +280,7 @@ func TestSignOutCancelsOpsWipesStateAndInvalidatesSession(t *testing.T) {
 	}
 	<-started
 
-	// Sign out must cancel the running scan, wait for it, and invalidate the session cookie.
+	// Sign out must cancel the running scan, wait for it, and invalidate ALL session cookies.
 	rOut := httptest.NewRequest(http.MethodPost, "http://localhost:8766/api/sign-out", nil)
 	rOut.Host = "localhost:8766"
 	rOut.Header.Set("Origin", "http://localhost:8766")
@@ -297,13 +298,26 @@ func TestSignOutCancelsOpsWipesStateAndInvalidatesSession(t *testing.T) {
 		t.Fatalf("expected in-flight scan context to be cancelled on sign-out")
 	}
 
-	// Old session cookie must now be rejected on /api/download-csv.
-	rCSV := httptest.NewRequest(http.MethodGet, "http://localhost:8766/api/download-csv", nil)
-	rCSV.Host = "localhost:8766"
-	rCSV.AddCookie(cookie)
-	wCSV := httptest.NewRecorder()
-	srv.ServeHTTP(wCSV, rCSV)
-	if wCSV.Code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/download-csv with signed-out session status = %d, want 401", wCSV.Code)
+	// Both the requesting session and any other previously issued session must be rejected.
+	for _, c := range []*http.Cookie{cookie, otherCookie} {
+		rCSV := httptest.NewRequest(http.MethodGet, "http://localhost:8766/api/download-csv", nil)
+		rCSV.Host = "localhost:8766"
+		rCSV.AddCookie(c)
+		wCSV := httptest.NewRecorder()
+		srv.ServeHTTP(wCSV, rCSV)
+		if wCSV.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /api/download-csv with signed-out session status = %d, want 401", wCSV.Code)
+		}
+	}
+}
+
+func TestEmptyBulkDeleteAndDownloadRejected(t *testing.T) {
+	srv, _, _, _ := newTestServer(t)
+
+	for _, path := range []string{"/api/delete-emails-bulk", "/api/download-emails"} {
+		w := doRequest(srv, http.MethodPost, path, `{"senders":[]}`)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST %s with empty senders status = %d, want 400", path, w.Code)
+		}
 	}
 }

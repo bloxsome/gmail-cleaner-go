@@ -68,14 +68,14 @@ type Server struct {
 	indexTmpl *template.Template
 	cacheBust string
 	version   string
-	sessions  *sessionStore
-	appCtx    context.Context
-	opCtxMu   sync.Mutex
-	opCtx     context.Context
-	opCancel  context.CancelFunc
-	opWG      sync.WaitGroup
-	opsMu     sync.Mutex
-	activeOps map[string]bool
+	sessions   *sessionStore
+	appCtx     context.Context
+	opCtxMu    sync.Mutex
+	opCtx      context.Context
+	opCancel   context.CancelFunc
+	opWG       *sync.WaitGroup
+	signingOut bool
+	activeOps  map[string]bool
 }
 
 // New constructs a configured HTTP Server with all UI, static, action, and status routes.
@@ -109,6 +109,7 @@ func New(cfg *config.Settings, st *state.AppState, authSvc AuthService, gmailSvc
 		appCtx:    context.Background(),
 		opCtx:     opCtx,
 		opCancel:  opCancel,
+		opWG:      &sync.WaitGroup{},
 		activeOps: make(map[string]bool),
 	}
 
@@ -129,42 +130,61 @@ func (s *Server) SetAppContext(ctx context.Context) {
 	}
 	s.appCtx = ctx
 	s.opCtx, s.opCancel = context.WithCancel(ctx)
+	s.opWG = &sync.WaitGroup{}
 }
 
-func (s *Server) runBackgroundOp(opName string, fn func(ctx context.Context)) bool {
-	release, ok := s.tryStartOp(opName)
-	if !ok {
-		return false
-	}
+func (s *Server) runBackgroundOp(opName string, fn func(ctx context.Context)) (bool, string) {
 	s.opCtxMu.Lock()
+	if s.signingOut {
+		s.opCtxMu.Unlock()
+		return false, "Sign-out is in progress"
+	}
+	if s.activeOps[opName] {
+		s.opCtxMu.Unlock()
+		return false, ""
+	}
+	s.activeOps[opName] = true
 	ctx := s.opCtx
-	s.opWG.Add(1)
+	wg := s.opWG
+	wg.Add(1)
 	s.opCtxMu.Unlock()
 
 	go func() {
-		defer s.opWG.Done()
-		defer release()
+		defer wg.Done()
+		defer func() {
+			s.opCtxMu.Lock()
+			delete(s.activeOps, opName)
+			s.opCtxMu.Unlock()
+		}()
 		fn(ctx)
 	}()
-	return true
+	return true, ""
 }
 
-func (s *Server) cancelAndWaitOps(timeout time.Duration) {
+func (s *Server) beginSignOut() (context.CancelFunc, *sync.WaitGroup) {
 	s.opCtxMu.Lock()
-	cancel := s.opCancel
+	defer s.opCtxMu.Unlock()
+	s.signingOut = true
+	return s.opCancel, s.opWG
+}
+
+func (s *Server) finishSignOut() {
+	s.opCtxMu.Lock()
+	defer s.opCtxMu.Unlock()
 	s.opCtx, s.opCancel = context.WithCancel(s.appCtx)
-	s.opCtxMu.Unlock()
+	s.opWG = &sync.WaitGroup{}
+	s.signingOut = false
+}
 
-	if cancel != nil {
-		cancel()
+func waitForWG(wg *sync.WaitGroup, timeout time.Duration) {
+	if wg == nil {
+		return
 	}
-
 	done := make(chan struct{})
 	go func() {
-		s.opWG.Wait()
+		wg.Wait()
 		close(done)
 	}()
-
 	select {
 	case <-done:
 	case <-time.After(timeout):
@@ -267,10 +287,13 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.runBackgroundOp("scan", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("scan", func(ctx context.Context) {
 		s.gmail.ScanEmails(ctx, limit, req.Filters)
-	}) {
-		writeError(w, http.StatusConflict, "A scan operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A scan operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -287,11 +310,16 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
-	s.cancelAndWaitOps(5 * time.Second)
-	res := s.auth.SignOut()
-	if sid := sessionIDFromContext(r.Context()); sid != "" {
-		s.sessions.delete(sid)
+	cancel, wg := s.beginSignOut()
+	defer s.finishSignOut()
+
+	if cancel != nil {
+		cancel()
 	}
+	waitForWG(wg, 5*time.Second)
+
+	res := s.auth.SignOut()
+	s.sessions.clearAll()
 	clearSessionCookie(w)
 	writeJSON(w, http.StatusOK, res)
 }
@@ -325,10 +353,13 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.runBackgroundOp("mark_read", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("mark_read", func(ctx context.Context) {
 		s.gmail.MarkEmailsAsRead(ctx, count, req.Filters)
-	}) {
-		writeError(w, http.StatusConflict, "A mark-read operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A mark-read operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -354,10 +385,13 @@ func (s *Server) handleDeleteScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.runBackgroundOp("delete_scan", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("delete_scan", func(ctx context.Context) {
 		s.gmail.ScanSendersForDelete(ctx, limit, req.Filters)
-	}) {
-		writeError(w, http.StatusConflict, "A delete scan operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A delete scan operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -392,16 +426,19 @@ func (s *Server) handleDeleteEmailsBulk(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	senders, err := validateSenders(req.Senders, false)
+	senders, err := validateSenders(req.Senders, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	if !s.runBackgroundOp("delete_bulk", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("delete_bulk", func(ctx context.Context) {
 		s.gmail.DeleteEmailsBulkBackground(ctx, senders)
-	}) {
-		writeError(w, http.StatusConflict, "A bulk delete operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A bulk delete operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -413,16 +450,19 @@ func (s *Server) handleDownloadEmails(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	senders, err := validateSenders(req.Senders, false)
+	senders, err := validateSenders(req.Senders, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	if !s.runBackgroundOp("download", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("download", func(ctx context.Context) {
 		s.gmail.DownloadEmailsBackground(ctx, senders)
-	}) {
-		writeError(w, http.StatusConflict, "A download operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A download operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -469,10 +509,13 @@ func (s *Server) handleApplyLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.runBackgroundOp("label_op", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("label_op", func(ctx context.Context) {
 		s.gmail.ApplyLabelToSendersBackground(ctx, req.LabelID, senders)
-	}) {
-		writeError(w, http.StatusConflict, "A label operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A label operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -494,10 +537,13 @@ func (s *Server) handleRemoveLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.runBackgroundOp("label_op", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("label_op", func(ctx context.Context) {
 		s.gmail.RemoveLabelFromSendersBackground(ctx, req.LabelID, senders)
-	}) {
-		writeError(w, http.StatusConflict, "A label operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A label operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -515,10 +561,13 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.runBackgroundOp("archive", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("archive", func(ctx context.Context) {
 		s.gmail.ArchiveEmailsBackground(ctx, senders)
-	}) {
-		writeError(w, http.StatusConflict, "An archive operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "An archive operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})
@@ -541,10 +590,13 @@ func (s *Server) handleMarkImportant(w http.ResponseWriter, r *http.Request) {
 		important = *req.Important
 	}
 
-	if !s.runBackgroundOp("important", func(ctx context.Context) {
+	if ok, reason := s.runBackgroundOp("important", func(ctx context.Context) {
 		s.gmail.MarkImportantBackground(ctx, senders, important)
-	}) {
-		writeError(w, http.StatusConflict, "A mark-important operation is already in progress")
+	}); !ok {
+		if reason == "" {
+			reason = "A mark-important operation is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "started"})

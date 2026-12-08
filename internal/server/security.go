@@ -106,6 +106,12 @@ func (st *sessionStore) delete(sessionID string) {
 	st.mu.Unlock()
 }
 
+func (st *sessionStore) clearAll() {
+	st.mu.Lock()
+	st.sessions = make(map[string]sessionEntry)
+	st.mu.Unlock()
+}
+
 func clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -345,18 +351,4 @@ func validateSenders(senders []string, requireNonEmpty bool) ([]string, error) {
 		cleaned = append(cleaned, trimmed)
 	}
 	return cleaned, nil
-}
-
-func (s *Server) tryStartOp(name string) (release func(), ok bool) {
-	s.opsMu.Lock()
-	defer s.opsMu.Unlock()
-	if s.activeOps[name] {
-		return nil, false
-	}
-	s.activeOps[name] = true
-	return func() {
-		s.opsMu.Lock()
-		delete(s.activeOps, name)
-		s.opsMu.Unlock()
-	}, true
 }
