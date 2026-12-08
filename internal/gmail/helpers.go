@@ -160,7 +160,12 @@ func BuildGmailQuery(filters *models.Filters) string {
 		parts = append(parts, "from:"+*filters.Sender)
 	}
 	if filters.Label != nil && *filters.Label != "" {
-		parts = append(parts, "label:"+*filters.Label)
+		lbl := *filters.Label
+		if strings.ContainsAny(lbl, " \t\"") {
+			parts = append(parts, "label:"+quoteGmailValue(lbl))
+		} else {
+			parts = append(parts, "label:"+lbl)
+		}
 	}
 
 	return strings.Join(parts, " ")

@@ -87,6 +87,7 @@ func (s *Service) ScanEmails(ctx context.Context, limit int, filters *models.Fil
 	})
 
 	unsubscribeData := make(map[string]*models.ScanResult)
+	domainLabels := make(map[string]map[string]struct{})
 	const batchSize = 100
 	processed := 0
 	fetchedBatches := 0
@@ -143,6 +144,8 @@ func (s *Service) ScanEmails(ctx context.Context, limit int, filters *models.Fil
 			entry.Type = unsubType
 			entry.Sender = senderName
 			entry.Email = senderEmail
+			entry.TotalSize += msg.SizeEstimate
+			addLabelsToSet(domainLabels, domain, msg.LabelIds)
 			if len(entry.Subjects) < 3 {
 				entry.Subjects = append(entry.Subjects, subject)
 			}
@@ -165,7 +168,8 @@ func (s *Service) ScanEmails(ctx context.Context, limit int, filters *models.Fil
 	}
 
 	results := make([]models.ScanResult, 0, len(unsubscribeData))
-	for _, v := range unsubscribeData {
+	for domain, v := range unsubscribeData {
+		v.LabelIDs = sortedLabelsFromSet(domainLabels[domain])
 		results = append(results, *v)
 	}
 	sort.Slice(results, func(i, j int) bool {
@@ -234,4 +238,32 @@ func updateDateRange(entry *models.ScanResult, emailDate string) {
 			entry.LastDate = models.StrPtr(emailDate)
 		}
 	}
+}
+
+func addLabelsToSet(sets map[string]map[string]struct{}, key string, labelIDs []string) {
+	if len(labelIDs) == 0 {
+		return
+	}
+	set, ok := sets[key]
+	if !ok {
+		set = make(map[string]struct{}, len(labelIDs))
+		sets[key] = set
+	}
+	for _, lid := range labelIDs {
+		if lid != "" {
+			set[lid] = struct{}{}
+		}
+	}
+}
+
+func sortedLabelsFromSet(set map[string]struct{}) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for lid := range set {
+		out = append(out, lid)
+	}
+	sort.Strings(out)
+	return out
 }

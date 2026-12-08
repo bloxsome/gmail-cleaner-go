@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,11 +18,17 @@ import (
 	"github.com/bloxsome/gmail-cleaner-go/internal/auth"
 	"github.com/bloxsome/gmail-cleaner-go/internal/config"
 	"github.com/bloxsome/gmail-cleaner-go/internal/gmail"
+	"github.com/bloxsome/gmail-cleaner-go/internal/mcp"
 	"github.com/bloxsome/gmail-cleaner-go/internal/server"
 	"github.com/bloxsome/gmail-cleaner-go/internal/state"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		runMCP(os.Args[2:])
+		return
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("Failed to load configuration: %v", err)
@@ -109,6 +116,46 @@ func main() {
 		if err := httpServer.Shutdown(ctx); err != nil {
 			log.Printf("Graceful shutdown error: %v", err)
 		}
+	}
+}
+
+func runMCP(args []string) {
+	log.SetOutput(os.Stderr)
+
+	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	fs.SetOutput(os.Stderr)
+	allowMutations := fs.Bool("allow-mutations", false, "Enable mutating Gmail tools (all mutating tools still default to dry_run=true)")
+	if err := fs.Parse(args); err != nil {
+		log.Fatalf("Failed to parse mcp flags: %v", err)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("Failed to load configuration: %v", err)
+	}
+
+	st := state.New()
+	authMgr := auth.NewManager(cfg, st)
+
+	mcpClientProvider := func(ctx context.Context) (gmail.Client, string) {
+		if authMgr.NeedsAuthSetup() {
+			return nil, "Not signed in. Run './gmail-cleaner' once in a browser to complete Google OAuth sign-in before using MCP mode."
+		}
+		return authMgr.GetGmailClient(ctx)
+	}
+
+	gmailSvc := gmail.NewService(st, mcpClientProvider)
+	mcpSrv := mcp.NewServer(st, gmailSvc, mcp.Options{
+		AllowMutations: *allowMutations,
+		ServerName:     "gmail-cleaner",
+		ServerVersion:  cfg.AppVersion,
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := mcpSrv.Serve(ctx, os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatalf("MCP server error: %v", err)
 	}
 }
 

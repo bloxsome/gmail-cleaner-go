@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1047,4 +1048,348 @@ func TestCrossSectionMetadataCache(t *testing.T) {
 	if len(missing) != 2 {
 		t.Fatalf("expected cache cleared on ResetAll, got missing=%v", missing)
 	}
+}
+
+func TestScanAndDelete_LabelIDsAndTotalSize(t *testing.T) {
+	batchCalls := 0
+	mc := &mockClient{
+		listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
+			return []string{"m1", "m2", "m3", "m4"}, "", 4, nil
+		},
+		batchMetadataFn: func(ctx context.Context, ids []string, headers []string) []*gmailv1.Message {
+			batchCalls++
+			return []*gmailv1.Message{
+				{
+					Id:           "m1",
+					SizeEstimate: 1500,
+					LabelIds:     []string{"UNREAD", "INBOX", "Label_1"},
+					Payload: &gmailv1.MessagePart{Headers: makeHeaders(
+						"From", `"Alpha" <a@alpha.com>`,
+						"Subject", "Sub 1",
+						"Date", "Mon, 01 Jan 2026 10:00:00 +0000",
+						"List-Unsubscribe", "<https://alpha.com/unsub>",
+					)},
+				},
+				{
+					Id:           "m2",
+					SizeEstimate: 2500,
+					LabelIds:     []string{"INBOX", "CATEGORY_PROMOTIONS", ""},
+					Payload: &gmailv1.MessagePart{Headers: makeHeaders(
+						"From", `"Alpha" <a@alpha.com>`,
+						"Subject", "Sub 2",
+						"Date", "Tue, 02 Jan 2026 10:00:00 +0000",
+						"List-Unsubscribe", "<https://alpha.com/unsub>",
+					)},
+				},
+				{
+					Id:           "m3",
+					SizeEstimate: 800,
+					LabelIds:     []string{"Label_2", "Label_2"},
+					Payload: &gmailv1.MessagePart{Headers: makeHeaders(
+						"From", `"Beta" <b@beta.org>`,
+						"Subject", "Beta",
+						"Date", "Wed, 03 Jan 2026 10:00:00 +0000",
+						"List-Unsubscribe", "<https://beta.org/unsub>",
+					)},
+				},
+				{
+					Id:           "m4",
+					SizeEstimate: 400,
+					LabelIds:     nil,
+					Payload: &gmailv1.MessagePart{Headers: makeHeaders(
+						"From", `"Gamma" <g@gamma.net>`,
+						"Subject", "Gamma",
+						"Date", "Thu, 04 Jan 2026 10:00:00 +0000",
+						"List-Unsubscribe", "<https://gamma.net/unsub>",
+					)},
+				},
+			}
+		},
+	}
+
+	svc := newTestService(mc, "")
+	svc.ScanEmails(context.Background(), 10, nil)
+
+	scanRes := svc.State.GetScanResults()
+	if len(scanRes) != 3 {
+		t.Fatalf("expected 3 scan results, got %d", len(scanRes))
+	}
+	wantAlphaLabels := []string{"CATEGORY_PROMOTIONS", "INBOX", "Label_1", "UNREAD"}
+	if scanRes[0].Domain != "alpha.com" || scanRes[0].TotalSize != 4000 {
+		t.Fatalf("expected alpha.com with TotalSize=4000, got %+v", scanRes[0])
+	}
+	if !reflect.DeepEqual(scanRes[0].LabelIDs, wantAlphaLabels) {
+		t.Errorf("ScanEmails alpha LabelIDs = %v, want %v", scanRes[0].LabelIDs, wantAlphaLabels)
+	}
+	if scanRes[1].Domain != "beta.org" || scanRes[1].TotalSize != 800 || !reflect.DeepEqual(scanRes[1].LabelIDs, []string{"Label_2"}) {
+		t.Errorf("unexpected beta.org scan result: %+v", scanRes[1])
+	}
+	if scanRes[2].Domain != "gamma.net" || scanRes[2].TotalSize != 400 || len(scanRes[2].LabelIDs) != 0 {
+		t.Errorf("unexpected gamma.net scan result: %+v", scanRes[2])
+	}
+
+	// Delete scan reuses cached metadata and exposes the same deduplicated LabelIDs and TotalSize.
+	svc.ScanSendersForDelete(context.Background(), 10, nil)
+	if batchCalls != 1 {
+		t.Fatalf("expected 0 extra metadata API calls on cached delete scan, got %d total", batchCalls)
+	}
+	delRes := svc.State.GetDeleteScanResults()
+	if len(delRes) != 3 {
+		t.Fatalf("expected 3 delete scan results, got %d", len(delRes))
+	}
+	if delRes[0].Email != "a@alpha.com" || delRes[0].TotalSize != 4000 || !reflect.DeepEqual(delRes[0].LabelIDs, wantAlphaLabels) {
+		t.Errorf("unexpected alpha delete scan result: %+v", delRes[0])
+	}
+	if delRes[1].Email != "b@beta.org" || delRes[1].TotalSize != 800 || !reflect.DeepEqual(delRes[1].LabelIDs, []string{"Label_2"}) {
+		t.Errorf("unexpected beta delete scan result: %+v", delRes[1])
+	}
+	if delRes[2].Email != "g@gamma.net" || delRes[2].TotalSize != 400 || len(delRes[2].LabelIDs) != 0 {
+		t.Errorf("unexpected gamma delete scan result: %+v", delRes[2])
+	}
+}
+
+func TestBuildGmailQuery_SpacedAndQuotedLabels(t *testing.T) {
+	cases := []struct {
+		name  string
+		label string
+		want  string
+	}{
+		{"simple label", "Receipts", "label:Receipts"},
+		{"spaced label", "My Receipts", `label:"My Receipts"`},
+		{"tabbed label", "Work\tItems", "label:\"Work\tItems\""},
+		{"quoted label", `Work "Urgent"`, `label:"Work \"Urgent\""`},
+		{"backslash and space", `Tax\2026 Docs`, `label:"Tax\\2026 Docs"`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BuildGmailQuery(&models.Filters{Label: models.StrPtr(tc.label)})
+			if got != tc.want {
+				t.Errorf("BuildGmailQuery(label=%q) = %q, want %q", tc.label, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMarkEmailsAsRead_BufferingAndCancellation(t *testing.T) {
+	makeIDs := func(prefix string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("%s-%d", prefix, i)
+		}
+		return out
+	}
+
+	// 3 pages (500 + 500 + 250 = 1250) buffered into two batchModify calls: 1000 and 250.
+	mc := &mockClient{
+		listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
+			switch pageToken {
+			case "":
+				return makeIDs("p1", 500), "tok2", 1250, nil
+			case "tok2":
+				return makeIDs("p2", 500), "tok3", 1250, nil
+			default:
+				return makeIDs("p3", 250), "", 1250, nil
+			}
+		},
+	}
+
+	svc := newTestService(mc, "")
+	svc.MarkEmailsAsRead(context.Background(), 0, nil)
+
+	st := svc.State.GetMarkReadStatus()
+	if !st.Done || st.Error != nil || st.Progress != 100 || st.MarkedCount != 1250 {
+		t.Fatalf("unexpected mark-read status: %+v", st)
+	}
+	if len(mc.listCalls) != 3 {
+		t.Fatalf("expected 3 list calls, got %d", len(mc.listCalls))
+	}
+	if len(mc.modifyCalls) != 2 {
+		t.Fatalf("expected 2 optimal batchModify calls, got %d", len(mc.modifyCalls))
+	}
+	if len(mc.modifyCalls[0].ids) != 1000 || len(mc.modifyCalls[1].ids) != 250 {
+		t.Fatalf("expected batch sizes [1000, 250], got [%d, %d]", len(mc.modifyCalls[0].ids), len(mc.modifyCalls[1].ids))
+	}
+	for i, call := range mc.modifyCalls {
+		if !reflect.DeepEqual(call.removeLabels, []string{"UNREAD"}) || len(call.addLabels) != 0 {
+			t.Errorf("modifyCalls[%d] unexpected labels: add=%v remove=%v", i, call.addLabels, call.removeLabels)
+		}
+	}
+
+	// Pre-cancelled context stops before any API call.
+	mcCancel := &mockClient{}
+	svcCancel := newTestService(mcCancel, "")
+	ctxPre, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	svcCancel.MarkEmailsAsRead(ctxPre, 0, nil)
+	st = svcCancel.State.GetMarkReadStatus()
+	if !st.Done || st.Error == nil || *st.Error != "Operation cancelled" {
+		t.Fatalf("expected Operation cancelled for pre-cancelled ctx, got %+v", st)
+	}
+	if len(mcCancel.listCalls) != 0 || len(mcCancel.modifyCalls) != 0 {
+		t.Fatalf("expected 0 API calls when pre-cancelled, got list=%d modify=%d", len(mcCancel.listCalls), len(mcCancel.modifyCalls))
+	}
+
+	// Context cancelled during second page prevents flushPending from calling BatchModifyMessages.
+	ctxMid, cancelMid := context.WithCancel(context.Background())
+	mcMid := &mockClient{
+		listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
+			if pageToken == "" {
+				return makeIDs("p1", 500), "tok2", 1000, nil
+			}
+			cancelMid()
+			return makeIDs("p2", 500), "", 1000, nil
+		},
+	}
+	svcMid := newTestService(mcMid, "")
+	svcMid.MarkEmailsAsRead(ctxMid, 0, nil)
+	st = svcMid.State.GetMarkReadStatus()
+	if !st.Done || st.Error == nil || *st.Error != "Operation cancelled" || st.MarkedCount != 0 {
+		t.Fatalf("expected mid-flight cancellation before flush, got %+v", st)
+	}
+	if len(mcMid.modifyCalls) != 0 {
+		t.Fatalf("expected 0 modify calls after mid-flight cancel, got %d", len(mcMid.modifyCalls))
+	}
+}
+
+func TestQuotaLimiter_WaitAndCancel(t *testing.T) {
+	// Nil limiter and non-positive cost return ctx.Err() immediately.
+	var nilLimiter *quotaLimiter
+	if err := nilLimiter.wait(context.Background(), 5); err != nil {
+		t.Fatalf("expected nil error for nil limiter, got %v", err)
+	}
+
+	l := newQuotaLimiter(500, 10)
+	if err := l.wait(context.Background(), 0); err != nil {
+		t.Fatalf("expected nil error for zero cost, got %v", err)
+	}
+
+	// Drain initial burst immediately, then wait for token refill (~20ms at 500 tokens/sec).
+	if err := l.wait(context.Background(), 10); err != nil {
+		t.Fatalf("expected burst wait to succeed immediately, got %v", err)
+	}
+	start := time.Now()
+	ctxRefill, cancelRefill := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelRefill()
+	if err := l.wait(ctxRefill, 10); err != nil {
+		t.Fatalf("expected refilled wait to succeed, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 10*time.Millisecond {
+		t.Errorf("expected refill wait >= 10ms, got %v", elapsed)
+	}
+
+	// Context cancellation while waiting on a depleted slow bucket.
+	slow := newQuotaLimiter(1, 5)
+	if err := slow.wait(context.Background(), 5); err != nil {
+		t.Fatalf("expected initial burst to succeed, got %v", err)
+	}
+	ctxCancel, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := slow.wait(ctxCancel, 5); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+}
+
+func TestArchiveAndImportant_CancellationAndInvalidSender(t *testing.T) {
+	t.Run("Archive empty senders", func(t *testing.T) {
+		svc := newTestService(&mockClient{}, "")
+		svc.ArchiveEmailsBackground(context.Background(), nil)
+		st := svc.State.GetArchiveStatus()
+		if !st.Done || st.Error == nil || *st.Error != "No senders specified" {
+			t.Fatalf("unexpected empty senders archive status: %+v", st)
+		}
+	})
+
+	t.Run("Archive invalid sender", func(t *testing.T) {
+		mc := &mockClient{}
+		svc := newTestService(mc, "")
+		svc.ArchiveEmailsBackground(context.Background(), []string{"not-a-valid-sender"})
+		st := svc.State.GetArchiveStatus()
+		if !st.Done || st.Error == nil || !strings.Contains(*st.Error, "invalid sender format") {
+			t.Fatalf("expected invalid sender error, got %+v", st)
+		}
+		if len(mc.listCalls) != 0 {
+			t.Fatalf("expected 0 list calls for invalid sender, got %d", len(mc.listCalls))
+		}
+	})
+
+	t.Run("Archive cancelled before and during listing", func(t *testing.T) {
+		mc := &mockClient{}
+		svc := newTestService(mc, "")
+		ctxPre, cancelPre := context.WithCancel(context.Background())
+		cancelPre()
+		svc.ArchiveEmailsBackground(ctxPre, []string{"news@example.com"})
+		st := svc.State.GetArchiveStatus()
+		if !st.Done || st.Error == nil || *st.Error != "Operation cancelled" {
+			t.Fatalf("expected pre-cancelled archive status, got %+v", st)
+		}
+
+		ctxMid, cancelMid := context.WithCancel(context.Background())
+		mcMid := &mockClient{
+			listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
+				cancelMid()
+				return []string{"a1"}, "p2", 2, nil
+			},
+		}
+		svcMid := newTestService(mcMid, "")
+		svcMid.ArchiveEmailsBackground(ctxMid, []string{"news@example.com"})
+		st = svcMid.State.GetArchiveStatus()
+		if !st.Done || st.Error == nil || *st.Error != "Operation cancelled" {
+			t.Fatalf("expected mid-cancelled archive status, got %+v", st)
+		}
+		if len(mcMid.modifyCalls) != 0 {
+			t.Fatalf("expected 0 modify calls after archive cancel, got %d", len(mcMid.modifyCalls))
+		}
+	})
+
+	t.Run("MarkImportant empty senders", func(t *testing.T) {
+		svc := newTestService(&mockClient{}, "")
+		svc.MarkImportantBackground(context.Background(), nil, true)
+		st := svc.State.GetImportantStatus()
+		if !st.Done || st.Error == nil || *st.Error != "No senders specified" {
+			t.Fatalf("unexpected empty senders important status: %+v", st)
+		}
+	})
+
+	t.Run("MarkImportant invalid sender", func(t *testing.T) {
+		mc := &mockClient{}
+		svc := newTestService(mc, "")
+		svc.MarkImportantBackground(context.Background(), []string{"bad sender"}, true)
+		st := svc.State.GetImportantStatus()
+		if !st.Done || st.Error == nil || !strings.Contains(*st.Error, "invalid sender format") {
+			t.Fatalf("expected invalid sender error, got %+v", st)
+		}
+		if len(mc.listCalls) != 0 {
+			t.Fatalf("expected 0 list calls for invalid sender, got %d", len(mc.listCalls))
+		}
+	})
+
+	t.Run("MarkImportant cancelled before and during listing", func(t *testing.T) {
+		mc := &mockClient{}
+		svc := newTestService(mc, "")
+		ctxPre, cancelPre := context.WithCancel(context.Background())
+		cancelPre()
+		svc.MarkImportantBackground(ctxPre, []string{"boss@example.com"}, false)
+		st := svc.State.GetImportantStatus()
+		if !st.Done || st.Error == nil || *st.Error != "Operation cancelled" {
+			t.Fatalf("expected pre-cancelled important status, got %+v", st)
+		}
+
+		ctxMid, cancelMid := context.WithCancel(context.Background())
+		mcMid := &mockClient{
+			listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
+				cancelMid()
+				return []string{"i1"}, "", 1, nil
+			},
+		}
+		svcMid := newTestService(mcMid, "")
+		svcMid.MarkImportantBackground(ctxMid, []string{"boss@example.com"}, true)
+		st = svcMid.State.GetImportantStatus()
+		if !st.Done || st.Error == nil || *st.Error != "Operation cancelled" {
+			t.Fatalf("expected mid-cancelled important status, got %+v", st)
+		}
+		if len(mcMid.modifyCalls) != 0 {
+			t.Fatalf("expected 0 modify calls after important cancel, got %d", len(mcMid.modifyCalls))
+		}
+	})
 }

@@ -83,6 +83,7 @@ func (s *Service) ScanSendersForDelete(ctx context.Context, limit int, filters *
 	})
 
 	senderCounts := make(map[string]*models.DeleteScanResult)
+	senderLabels := make(map[string]map[string]struct{})
 	const batchSize = 100
 	processed := 0
 	fetchedBatches := 0
@@ -136,6 +137,7 @@ func (s *Service) ScanSendersForDelete(ctx context.Context, limit int, filters *
 			entry.Email = senderEmail
 			entry.MessageIDs = append(entry.MessageIDs, msg.Id)
 			entry.TotalSize += msg.SizeEstimate
+			addLabelsToSet(senderLabels, senderEmail, msg.LabelIds)
 			if len(entry.Subjects) < 3 {
 				entry.Subjects = append(entry.Subjects, subject)
 			}
@@ -160,7 +162,8 @@ func (s *Service) ScanSendersForDelete(ctx context.Context, limit int, filters *
 	}
 
 	sortedSenders := make([]models.DeleteScanResult, 0, len(senderCounts))
-	for _, v := range senderCounts {
+	for senderEmail, v := range senderCounts {
+		v.LabelIDs = sortedLabelsFromSet(senderLabels[senderEmail])
 		sortedSenders = append(sortedSenders, *v)
 	}
 	sort.Slice(sortedSenders, func(i, j int) bool {
@@ -366,7 +369,7 @@ func (s *Service) DeleteEmailsBulkBackground(ctx context.Context, senders []stri
 		st.Message = fmt.Sprintf("Deleting %d emails...", totalEmails)
 	})
 
-	const batchSize = maxBatchModifySize0
+	const batchSize = maxBatchModifySize
 	deleted := 0
 	for i := 0; i < totalEmails; i += batchSize {
 		if ctx.Err() != nil {

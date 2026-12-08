@@ -52,6 +52,72 @@ docker compose up --build
 
 Open `http://localhost:8766`. When running in Docker, `WEB_AUTH=true` is enabled so OAuth callbacks work over port `8767` and `token.json` is persisted in `./data/token.json`.
 
+## MCP Server (AI Assistants)
+
+Gmail Cleaner includes a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server over `stdio`, allowing AI assistants (Claude Desktop, Cursor, Antigravity, etc.) to inspect and clean your inbox locally.
+
+### Prerequisite
+
+Sign in once via the local web UI before using MCP mode so that `token.json` exists:
+
+```bash
+./gmail-cleaner
+```
+
+MCP mode never opens a browser or blocks on interactive OAuth—if `token.json` is missing or invalid, tool calls immediately return a clear error instructing you to sign in first.
+
+### Safety Modes
+
+- **Read-only by default**: `./gmail-cleaner mcp` exposes only read-only inspection and scanning tools.
+- **Opt-in mutations**: `./gmail-cleaner mcp --allow-mutations` additionally exposes mutating tools (trash, archive, mark read, labels, unsubscribe).
+- **`dry_run` default (`true`)**: Every mutating tool defaults to `dry_run: true`, returning a preview of what would be affected without modifying Gmail. An assistant must explicitly pass `dry_run: false` to execute changes.
+
+### Example Client Configuration
+
+Add the following to your MCP client configuration (e.g., Claude Desktop `claude_desktop_config.json`, Cursor `.cursor/mcp.json`, or Antigravity MCP settings):
+
+```json
+{
+  "mcpServers": {
+    "gmail-cleaner": {
+      "command": "/absolute/path/to/gmail-cleaner",
+      "args": ["mcp"],
+      "env": {
+        "CREDENTIALS_FILE": "/absolute/path/to/credentials.json",
+        "TOKEN_FILE": "/absolute/path/to/token.json"
+      }
+    }
+  }
+}
+```
+
+To enable mutating tools (with `dry_run: true` still enforced by default), change `"args"` to `["mcp", "--allow-mutations"]`.
+
+### Available MCP Tools
+
+#### Read-Only Tools (Always Enabled)
+
+| Tool | Description |
+| --- | --- |
+| `get_unread_count` | Return the current unread email count in Gmail |
+| `list_labels` | List all Gmail labels (system and user-created) |
+| `scan_senders` | Scan emails (with optional filters) and group by sender with counts, sizes, and date ranges |
+| `scan_subscriptions` | Scan emails for `List-Unsubscribe` headers and return newsletter unsubscribe candidates |
+
+#### Mutating Tools (Requires `--allow-mutations`; all default to `dry_run: true`)
+
+| Tool | Description |
+| --- | --- |
+| `trash_by_sender` | Move emails from one or more senders to Trash |
+| `archive_by_sender` | Archive emails (remove `INBOX` label) for selected senders |
+| `mark_as_read` | Mark unread emails matching optional filters as read |
+| `mark_important` | Mark or unmark emails from selected senders as important |
+| `unsubscribe_sender` | Perform an SSRF-safe unsubscribe request for a scanned newsletter link |
+| `create_label` | Create a new user Gmail label |
+| `delete_label` | Delete a user Gmail label by ID |
+| `apply_label` | Apply a Gmail label to emails from selected senders |
+| `remove_label` | Remove a Gmail label from emails from selected senders |
+
 ## Environment Variables
 
 | Variable | Default | Description |

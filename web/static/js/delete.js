@@ -145,6 +145,9 @@ GmailCleaner.Delete = {
             resultsSection.classList.add('hidden');
             noResults.classList.remove('hidden');
             this.setActionButtonsEnabled(false);
+            if (GmailCleaner.Filters && typeof GmailCleaner.Filters.updateScopeHint === 'function') {
+                GmailCleaner.Filters.updateScopeHint();
+            }
             return;
         }
 
@@ -180,6 +183,8 @@ GmailCleaner.Delete = {
             `;
             resultsList.appendChild(item);
         });
+
+        this.applyFilters();
     },
 
     setActionButtonsEnabled(enabled) {
@@ -205,20 +210,48 @@ GmailCleaner.Delete = {
         });
     },
 
-    filterDisplayed(query) {
-        const q = (query || '').trim().toLowerCase();
+    applyFilters() {
+        const searchInput = document.getElementById('deleteSearch');
+        const q = (searchInput ? searchInput.value : '').trim().toLowerCase();
+        const topFilters = GmailCleaner.Filters ? GmailCleaner.Filters.get() : null;
+        const hasTopFilters = topFilters ? GmailCleaner.Filters.hasActiveFilters(topFilters) : false;
+        const isFiltered = Boolean(q || hasTopFilters);
+
         const items = document.querySelectorAll('#deleteResultsList .result-item');
         let visible = 0;
         items.forEach(item => {
-            const text = item.textContent.toLowerCase();
-            const match = !q || text.includes(q);
+            const cb = item.querySelector('.delete-cb');
+            const idx = cb ? parseInt(cb.dataset.index, 10) : -1;
+            const r = idx >= 0 ? GmailCleaner.deleteResults[idx] : null;
+
+            const matchesTop = !hasTopFilters || (r && GmailCleaner.Filters.matchesResult(r, topFilters));
+            const matchesSearch = !q || item.textContent.toLowerCase().includes(q);
+            const match = Boolean(matchesTop && matchesSearch);
+
             item.classList.toggle('hidden', !match);
+            if (!match && cb) {
+                cb.checked = false;
+            }
             if (match) visible++;
         });
+
         const badge = document.getElementById('deleteSendersBadge');
         if (badge) {
-            badge.textContent = q ? `${visible} / ${GmailCleaner.deleteResults.length}` : GmailCleaner.deleteResults.length;
+            const total = (GmailCleaner.deleteResults || []).length;
+            badge.textContent = isFiltered ? `${visible} / ${total}` : total;
         }
+
+        if (GmailCleaner.Filters && typeof GmailCleaner.Filters.updateScopeHint === 'function') {
+            GmailCleaner.Filters.updateScopeHint(topFilters);
+        }
+    },
+
+    filterDisplayed(query) {
+        const searchInput = document.getElementById('deleteSearch');
+        if (searchInput && typeof query === 'string' && searchInput.value !== query) {
+            searchInput.value = query;
+        }
+        this.applyFilters();
     },
 
     async deleteSenderEmails(index) {

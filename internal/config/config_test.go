@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -178,4 +180,147 @@ func TestResolveTokenPath_DockerDataDirContainment(t *testing.T) {
 			t.Fatalf("expected token.json, got %q", got)
 		}
 	})
+}
+
+func TestSettings_IsLoopbackBind(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"", true},
+		{"127.0.0.1", true},
+		{" 127.0.0.1 ", true},
+		{"localhost", true},
+		{"LOCALHOST", true},
+		{"::1", true},
+		{"[::1]", true},
+		{"0.0.0.0", false},
+		{"::", false},
+		{"192.168.1.20", false},
+		{"cleaner.local", false},
+	}
+
+	for _, tc := range cases {
+		s := &Settings{BindHost: tc.host}
+		if got := s.IsLoopbackBind(); got != tc.want {
+			t.Errorf("IsLoopbackBind(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestSettings_AllowedHostValues(t *testing.T) {
+	// Default loopback configuration includes localhost, 127.0.0.1, [::1] with and without port.
+	def := &Settings{
+		Port:      8766,
+		BindHost:  "127.0.0.1",
+		OAuthHost: "localhost",
+	}
+	gotDef := def.AllowedHostValues()
+	for _, h := range []string{"localhost", "localhost:8766", "127.0.0.1", "127.0.0.1:8766", "[::1]", "[::1]:8766"} {
+		if !gotDef[h] {
+			t.Errorf("expected default AllowedHostValues to include %q", h)
+		}
+	}
+	if gotDef["0.0.0.0"] {
+		t.Errorf("did not expect 0.0.0.0 in default AllowedHostValues")
+	}
+
+	// Custom bind host, OAuth host, and AllowedHosts (including explicit port and whitespace).
+	custom := &Settings{
+		Port:         9000,
+		BindHost:     "192.168.1.50",
+		OAuthHost:    "Cleaner.Local",
+		AllowedHosts: []string{"App.Example.com", "proxy.local:8080", "  "},
+	}
+	gotCustom := custom.AllowedHostValues()
+	for _, h := range []string{
+		"192.168.1.50", "192.168.1.50:9000",
+		"cleaner.local", "cleaner.local:9000",
+		"app.example.com", "app.example.com:9000",
+		"proxy.local:8080",
+	} {
+		if !gotCustom[h] {
+			t.Errorf("expected custom AllowedHostValues to include %q", h)
+		}
+	}
+	if gotCustom["proxy.local:8080:9000"] {
+		t.Errorf("did not expect port appended to host that already contains a port")
+	}
+
+	// Wildcard bind hosts (0.0.0.0, ::) are not added to AllowedHostValues.
+	for _, wildcard := range []string{"0.0.0.0", "::"} {
+		w := &Settings{Port: 8766, BindHost: wildcard, OAuthHost: "localhost"}
+		if w.AllowedHostValues()[wildcard] {
+			t.Errorf("wildcard BindHost %q must not be included in AllowedHostValues", wildcard)
+		}
+	}
+}
+
+func TestLoadFromEnv_SecurityEnvVars(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("AUTH_TOKEN", "  super-secret-token  ")
+	t.Setenv("ALLOWED_HOSTS", " app.local, , proxy.local:8443 , ")
+	t.Setenv("BIND_HOST", "0.0.0.0")
+
+	s, err := LoadFromEnv(filepath.Join(t.TempDir(), "no-data"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if s.AuthToken != "super-secret-token" {
+		t.Errorf("expected trimmed AuthToken, got %q", s.AuthToken)
+	}
+	wantHosts := []string{"app.local", "proxy.local:8443"}
+	if !reflect.DeepEqual(s.AllowedHosts, wantHosts) {
+		t.Errorf("AllowedHosts = %v, want %v", s.AllowedHosts, wantHosts)
+	}
+	if s.BindHost != "0.0.0.0" || s.IsLoopbackBind() {
+		t.Errorf("expected non-loopback BindHost=0.0.0.0, got %q (loopback=%v)", s.BindHost, s.IsLoopbackBind())
+	}
+}
+
+func TestLoadDotEnv(t *testing.T) {
+	// Missing file is a silent no-op.
+	loadDotEnv(filepath.Join(t.TempDir(), "missing.env"))
+
+	envKeys := []string{
+		"DOTENV_TEST_PLAIN",
+		"DOTENV_TEST_DOUBLE",
+		"DOTENV_TEST_SINGLE",
+		"DOTENV_TEST_EXISTING",
+	}
+	for _, k := range envKeys {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	t.Setenv("DOTENV_TEST_EXISTING", "from_env")
+
+	envPath := filepath.Join(t.TempDir(), ".env")
+	content := strings.Join([]string{
+		"# comment line",
+		"",
+		"INVALID_LINE_WITHOUT_EQUALS",
+		"=missing_key",
+		"DOTENV_TEST_PLAIN = plain_value",
+		`DOTENV_TEST_DOUBLE="hello world"`,
+		"DOTENV_TEST_SINGLE='single value'",
+		"DOTENV_TEST_EXISTING=from_file",
+	}, "\n") + "\n"
+	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("failed to write temp .env: %v", err)
+	}
+
+	loadDotEnv(envPath)
+
+	if got := os.Getenv("DOTENV_TEST_PLAIN"); got != "plain_value" {
+		t.Errorf("DOTENV_TEST_PLAIN = %q, want plain_value", got)
+	}
+	if got := os.Getenv("DOTENV_TEST_DOUBLE"); got != "hello world" {
+		t.Errorf("DOTENV_TEST_DOUBLE = %q, want %q", got, "hello world")
+	}
+	if got := os.Getenv("DOTENV_TEST_SINGLE"); got != "single value" {
+		t.Errorf("DOTENV_TEST_SINGLE = %q, want %q", got, "single value")
+	}
+	if got := os.Getenv("DOTENV_TEST_EXISTING"); got != "from_env" {
+		t.Errorf("existing env var should not be overwritten: got %q, want from_env", got)
+	}
 }

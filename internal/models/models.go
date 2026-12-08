@@ -177,6 +177,8 @@ type ScanResult struct {
 	Email     string   `json:"email"`
 	FirstDate *string  `json:"first_date"`
 	LastDate  *string  `json:"last_date"`
+	TotalSize int64    `json:"total_size,omitempty"`
+	LabelIDs  []string `json:"label_ids,omitempty"`
 }
 
 type MarkReadStatus struct {
@@ -196,6 +198,7 @@ type DeleteScanResult struct {
 	LastDate   *string  `json:"last_date"`
 	MessageIDs []string `json:"message_ids"`
 	TotalSize  int64    `json:"total_size"`
+	LabelIDs   []string `json:"label_ids,omitempty"`
 }
 
 type DeleteBulkStatus struct {

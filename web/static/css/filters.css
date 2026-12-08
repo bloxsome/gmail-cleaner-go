@@ -194,3 +194,15 @@
     background: var(--hover-bg);
     color: var(--text-primary);
 }
+
+.filter-scope-hint {
+    max-width: 1180px;
+    margin: 6px auto 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+}
+
+.filter-scope-hint.hidden {
+    display: none;
+}

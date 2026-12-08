@@ -21,6 +21,33 @@ GmailCleaner.Filters = {
         if (olderThanSelect) {
             olderThanSelect.addEventListener('change', (e) => this.handleOlderThanChange(e));
         }
+
+        // Live client-side filtering on filter control changes
+        const largerThanSelect = document.getElementById('filterLargerThan');
+        if (largerThanSelect) {
+            largerThanSelect.addEventListener('change', () => this.onFilterChange());
+        }
+
+        const categorySelect = document.getElementById('filterCategory');
+        if (categorySelect) {
+            categorySelect.addEventListener('change', () => this.onFilterChange());
+        }
+
+        const senderInput = document.getElementById('filterSender');
+        if (senderInput) {
+            senderInput.addEventListener('input', () => this.onFilterChange());
+        }
+
+        const labelSelect = document.getElementById('filterLabel');
+        if (labelSelect) {
+            labelSelect.addEventListener('change', () => this.onFilterChange());
+        }
+
+        const dateRangeInput = document.getElementById('dateRangePicker');
+        if (dateRangeInput) {
+            dateRangeInput.addEventListener('input', () => this.onFilterChange());
+            dateRangeInput.addEventListener('change', () => this.onFilterChange());
+        }
     },
 
     setupDateRangePicker() {
@@ -51,6 +78,9 @@ GmailCleaner.Filters = {
                 allowEmptyRange: true,
                 disallowEmptyRange: false,
                 lang: 'en',
+                setup: (picker) => {
+                    picker.on('selected', () => this.onFilterChange());
+                }
             });
 
             // Allow manual typing in the date input field
@@ -92,6 +122,8 @@ GmailCleaner.Filters = {
             // so they persist if user switches back
             dateRangeGroup?.classList.add('hidden');
         }
+
+        this.onFilterChange();
     },
 
     get() {
@@ -164,10 +196,173 @@ GmailCleaner.Filters = {
         if (this.litepicker) {
             this.litepicker.setDateRange(null, null);
         }
+        const dateRangeInput = document.getElementById('dateRangePicker');
+        if (dateRangeInput) {
+            dateRangeInput.value = '';
+        }
 
         // Hide date range group
         if (dateRangeGroup) {
             dateRangeGroup.classList.add('hidden');
+        }
+
+        this.onFilterChange();
+    },
+
+    hasActiveFilters(filters) {
+        const f = filters || this.get();
+        if (!f) return false;
+        return Boolean(
+            f.older_than ||
+            f.after_date ||
+            f.before_date ||
+            f.larger_than ||
+            f.category ||
+            f.sender ||
+            f.label
+        );
+    },
+
+    parseSizeBytes(str) {
+        if (!str) return 0;
+        const match = String(str).trim().match(/^(\d+(?:\.\d+)?)\s*([KMG]?)(?:B)?$/i);
+        if (!match) return 0;
+        const value = parseFloat(match[1]);
+        const unit = match[2].toUpperCase();
+        const multipliers = {
+            '': 1,
+            'K': 1024,
+            'M': 1024 * 1024,
+            'G': 1024 * 1024 * 1024
+        };
+        return value * (multipliers[unit] || 1);
+    },
+
+    resolveLabelId(labelName) {
+        if (!labelName) return null;
+        const labelsObj = GmailCleaner.Labels && GmailCleaner.Labels.labels;
+        if (!labelsObj) return null;
+        const all = [...(labelsObj.user || []), ...(labelsObj.system || [])];
+        const found = all.find(l => l.name === labelName || l.id === labelName);
+        return found ? found.id : null;
+    },
+
+    matchesResult(result, filters) {
+        if (!result) return false;
+        if (!filters || !this.hasActiveFilters(filters)) return true;
+
+        // 1. Sender filter (case-insensitive substring match)
+        if (filters.sender) {
+            const q = filters.sender.toLowerCase();
+            const email = (result.email || '').toLowerCase();
+            const domain = (result.domain || '').toLowerCase();
+            const sender = (result.sender || '').toLowerCase();
+            if (!email.includes(q) && !domain.includes(q) && !sender.includes(q)) {
+                return false;
+            }
+        }
+
+        // Parse cached result dates (first_date / last_date may be in either order)
+        const parseTimestamp = (d) => {
+            if (!d) return null;
+            const ts = new Date(d).getTime();
+            return isNaN(ts) ? null : ts;
+        };
+        const t1 = parseTimestamp(result.first_date);
+        const t2 = parseTimestamp(result.last_date);
+        const minTs = t1 !== null && t2 !== null ? Math.min(t1, t2) : (t1 !== null ? t1 : t2);
+        const maxTs = t1 !== null && t2 !== null ? Math.max(t1, t2) : (t1 !== null ? t1 : t2);
+
+        // 2. Older than filter (e.g. 7d, 30d, 90d, 180d, 365d)
+        if (filters.older_than) {
+            const match = String(filters.older_than).trim().match(/^(\d+)([dmy])$/i);
+            if (match) {
+                const num = parseInt(match[1], 10);
+                const unit = match[2].toLowerCase();
+                const days = unit === 'y' ? num * 365 : unit === 'm' ? num * 30 : num;
+                const cutoff = Date.now() - days * 86400000;
+                if (minTs === null || minTs >= cutoff) {
+                    return false;
+                }
+            }
+        }
+
+        // 3. Custom date range filter (YYYY/MM/DD), checks overlap with [after, before)
+        if (filters.after_date || filters.before_date) {
+            if (minTs === null || maxTs === null) {
+                return false;
+            }
+            const parseYmd = (str) => {
+                if (!str) return null;
+                const parts = str.split(/[\/-]/).map(Number);
+                if (parts.length !== 3 || parts.some(isNaN)) return null;
+                return new Date(parts[0], parts[1] - 1, parts[2]).getTime();
+            };
+            const afterTs = parseYmd(filters.after_date);
+            const beforeTs = parseYmd(filters.before_date);
+            if (afterTs !== null && maxTs < afterTs) {
+                return false;
+            }
+            if (beforeTs !== null && minTs >= beforeTs) {
+                return false;
+            }
+        }
+
+        // 4. Larger than filter
+        if (filters.larger_than) {
+            const minBytes = this.parseSizeBytes(filters.larger_than);
+            if (minBytes > 0 && (result.total_size || 0) < minBytes) {
+                return false;
+            }
+        }
+
+        const labelIds = Array.isArray(result.label_ids) ? result.label_ids : [];
+
+        // 5. Category filter
+        if (filters.category) {
+            const categoryMap = {
+                promotions: 'CATEGORY_PROMOTIONS',
+                social: 'CATEGORY_SOCIAL',
+                updates: 'CATEGORY_UPDATES',
+                forums: 'CATEGORY_FORUMS',
+                primary: 'CATEGORY_PERSONAL'
+            };
+            const catId = categoryMap[filters.category.toLowerCase()];
+            if (catId && !labelIds.includes(catId)) {
+                return false;
+            }
+        }
+
+        // 6. Label filter
+        if (filters.label) {
+            const labelId = this.resolveLabelId(filters.label);
+            if (!labelId || !labelIds.includes(labelId)) {
+                return false;
+            }
+        }
+
+        return true;
+    },
+
+    updateScopeHint(filters) {
+        const hint = document.getElementById('filterScopeHint');
+        if (!hint) return;
+        const f = filters || this.get();
+        const hasCachedResults =
+            (Array.isArray(GmailCleaner.results) && GmailCleaner.results.length > 0) ||
+            (Array.isArray(GmailCleaner.deleteResults) && GmailCleaner.deleteResults.length > 0);
+        const show = this.hasActiveFilters(f) && hasCachedResults;
+        hint.classList.toggle('hidden', !show);
+    },
+
+    onFilterChange() {
+        const f = this.get();
+        this.updateScopeHint(f);
+        if (GmailCleaner.Scanner && typeof GmailCleaner.Scanner.applyFilters === 'function') {
+            GmailCleaner.Scanner.applyFilters();
+        }
+        if (GmailCleaner.Delete && typeof GmailCleaner.Delete.applyFilters === 'function') {
+            GmailCleaner.Delete.applyFilters();
         }
     },
 
