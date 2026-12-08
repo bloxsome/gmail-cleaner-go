@@ -668,6 +668,42 @@ func TestGetGmailClient_AndSignOut_AndWebAuthStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("sign out cancels pending OAuth flow and releases authInProgress", func(t *testing.T) {
+		mgr, cfg, st := newTestManager(t)
+		cfg.OAuthPort = 0 // ephemeral port
+		cfg.WebAuth = true
+		validCreds := `{"installed":{"client_id":"test-id","client_secret":"test-secret","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","redirect_uris":["http://localhost"]}}`
+		if err := os.WriteFile(cfg.CredentialsFile, []byte(validCreds), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		client, msg := mgr.GetGmailClient(context.Background())
+		if client != nil || !strings.Contains(msg, "Sign-in started") {
+			t.Fatalf("expected sign-in started, got client=%v msg=%q", client, msg)
+		}
+
+		// Wait briefly for the OAuth goroutine to bind and publish state.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && st.GetOAuthState() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !mgr.authInProgress.Load() {
+			t.Fatalf("expected authInProgress to be true while OAuth is pending")
+		}
+
+		// SignOut must cancel the pending OAuth flow and wait for it to finish.
+		res := mgr.SignOut()
+		if !res.Success {
+			t.Fatalf("expected SignOut success, got %+v", res)
+		}
+		if mgr.authInProgress.Load() {
+			t.Fatalf("expected authInProgress to be false after SignOut")
+		}
+		if st.GetOAuthState() != nil || st.GetPendingAuthURL() != nil {
+			t.Fatalf("expected OAuth state and pending URL cleared after SignOut")
+		}
+	})
+
 	t.Run("web auth status reflects settings and pending URL", func(t *testing.T) {
 		mgr, cfg, st := newTestManager(t)
 		t.Setenv("GOOGLE_CREDENTIALS", "")

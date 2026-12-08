@@ -48,6 +48,9 @@ type Manager struct {
 	cfg            *config.Settings
 	state          *state.AppState
 	authInProgress atomic.Bool
+	oauthMu        sync.Mutex
+	oauthCancel    context.CancelFunc
+	oauthDone      chan struct{}
 	clientFactory  ClientFactory
 	openBrowser    func(string) error
 	refreshFn      func(ctx context.Context, tok *oauth2.Token) (*oauth2.Token, error)
@@ -231,7 +234,14 @@ func (m *Manager) GetGmailClient(ctx context.Context) (gmail.Client, string) {
 			return nil, "Sign-in already in progress. Please complete the authorization in your browser."
 		}
 
-		go m.runOAuthFlow(credsPath)
+		oauthCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		m.oauthMu.Lock()
+		m.oauthCancel = cancel
+		m.oauthDone = done
+		m.oauthMu.Unlock()
+
+		go m.runOAuthFlow(oauthCtx, credsPath, done)
 		return nil, "Sign-in started. Please complete authorization in your browser."
 	}
 
@@ -251,8 +261,25 @@ func (m *Manager) GetGmailClient(ctx context.Context) (gmail.Client, string) {
 	return client, ""
 }
 
-// SignOut removes the stored token file and resets all account-derived state.
+// CancelPendingOAuth cancels any in-flight interactive OAuth flow and waits for it to exit.
+func (m *Manager) CancelPendingOAuth() {
+	m.oauthMu.Lock()
+	cancel := m.oauthCancel
+	done := m.oauthDone
+	m.oauthMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// SignOut cancels any pending OAuth flow, removes the stored token file, and resets all account-derived state.
 func (m *Manager) SignOut() models.SignOutResult {
+	m.CancelPendingOAuth()
+
 	if err := os.Remove(m.cfg.TokenFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("Failed to remove token file %s: %v", m.cfg.TokenFile, err)
 	}
@@ -334,11 +361,18 @@ func (m *Manager) loadOAuthConfigForRefresh(stored *storedToken) (*oauth2.Config
 	return nil, errors.New("no OAuth client configuration available to refresh token")
 }
 
-func (m *Manager) runOAuthFlow(credsPath string) {
+func (m *Manager) runOAuthFlow(ctx context.Context, credsPath string, done chan struct{}) {
 	defer func() {
 		m.authInProgress.Store(false)
 		m.state.SetPendingAuthURL(nil)
 		m.state.SetOAuthState(nil)
+		m.oauthMu.Lock()
+		if m.oauthDone == done {
+			m.oauthCancel = nil
+			m.oauthDone = nil
+		}
+		m.oauthMu.Unlock()
+		close(done)
 	}()
 
 	data, err := os.ReadFile(credsPath)
@@ -405,6 +439,9 @@ func (m *Manager) runOAuthFlow(credsPath string) {
 	var result CallbackResult
 	select {
 	case result = <-handler.Result():
+	case <-ctx.Done():
+		log.Printf("OAuth authorization cancelled")
+		return
 	case <-timer.C:
 		log.Printf("OAuth authorization timed out after %v", oauthCallbackTimeout)
 		return
@@ -419,12 +456,16 @@ func (m *Manager) runOAuthFlow(credsPath string) {
 		return
 	}
 
-	exchangeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	exchangeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	tok, err := oauthCfg.Exchange(exchangeCtx, result.Code)
 	if err != nil {
 		log.Printf("Failed to exchange authorization code for token: %v", err)
+		return
+	}
+	if ctx.Err() != nil {
+		log.Printf("OAuth cancelled before saving token")
 		return
 	}
 
