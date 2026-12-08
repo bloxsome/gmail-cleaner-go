@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gmailv1 "google.golang.org/api/gmail/v1"
+	"google.golang.org/api/googleapi"
 
 	"github.com/bloxsome/gmail-cleaner-go/internal/models"
 	"github.com/bloxsome/gmail-cleaner-go/internal/state"
@@ -919,5 +920,74 @@ func TestBuildSenderQuery_RejectsInjection(t *testing.T) {
 		if _, err := BuildSenderQuery(bad); err == nil {
 			t.Errorf("expected BuildSenderQuery(%q) to fail", bad)
 		}
+	}
+}
+
+func TestIsRetryableGmailError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"429 too many requests", &googleapi.Error{Code: http.StatusTooManyRequests}, true},
+		{"403 userRateLimitExceeded", &googleapi.Error{
+			Code:    http.StatusForbidden,
+			Message: "User-rate limit exceeded",
+			Errors:  []googleapi.ErrorItem{{Reason: "userRateLimitExceeded"}},
+		}, true},
+		{"403 rateLimitExceeded", &googleapi.Error{
+			Code:   http.StatusForbidden,
+			Errors: []googleapi.ErrorItem{{Reason: "rateLimitExceeded"}},
+		}, true},
+		{"403 non-quota forbidden", &googleapi.Error{
+			Code:    http.StatusForbidden,
+			Message: "Insufficient Permission",
+			Errors:  []googleapi.ErrorItem{{Reason: "insufficientPermissions"}},
+		}, false},
+		{"503 backend error", &googleapi.Error{Code: http.StatusServiceUnavailable}, true},
+		{"404 not found", &googleapi.Error{Code: http.StatusNotFound}, false},
+		{"generic error", errors.New("boom"), false},
+	}
+	for _, tc := range cases {
+		if got := isRetryableGmailError(tc.err); got != tc.want {
+			t.Errorf("isRetryableGmailError(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDoWithRetry_ExponentialBackoffAndCancel(t *testing.T) {
+	gc := &GoogleClient{
+		limiter:     newQuotaLimiter(10000, 10000),
+		baseBackoff: 5 * time.Millisecond,
+	}
+
+	attempts := 0
+	err := gc.doWithRetry(context.Background(), quotaCostGet, func() error {
+		attempts++
+		if attempts < 3 {
+			return &googleapi.Error{
+				Code:    http.StatusForbidden,
+				Message: "User-rate limit exceeded",
+				Errors:  []googleapi.ErrorItem{{Reason: "userRateLimitExceeded"}},
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("expected retry to succeed on 3rd attempt, got %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("expected 3 attempts, got %d", attempts)
+	}
+
+	// Context cancellation stops retries immediately.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = gc.doWithRetry(ctx, quotaCostGet, func() error {
+		return &googleapi.Error{Code: http.StatusTooManyRequests}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
