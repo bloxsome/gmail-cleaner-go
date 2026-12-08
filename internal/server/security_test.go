@@ -349,6 +349,9 @@ func TestSignOutGatesSyncOpsAndConcurrentSignOut(t *testing.T) {
 		{http.MethodPost, "/api/unsubscribe", `{"domain":"example.com","link":"https://example.com/unsub"}`},
 		{http.MethodPost, "/api/labels", `{"name":"Receipts"}`},
 		{http.MethodDelete, "/api/labels/Label_1", ""},
+		{http.MethodGet, "/api/auth-status", ""},
+		{http.MethodGet, "/api/unread-count", ""},
+		{http.MethodGet, "/api/labels", ""},
 	}
 	for _, tc := range cases {
 		w := doRequest(srv, tc.method, tc.path, tc.body)

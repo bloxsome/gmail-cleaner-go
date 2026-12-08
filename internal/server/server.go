@@ -699,7 +699,13 @@ func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.auth.CheckLoginStatus(r.Context()))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+	writeJSON(w, http.StatusOK, s.auth.CheckLoginStatus(ctx))
 }
 
 func (s *Server) handleWebAuthStatus(w http.ResponseWriter, r *http.Request) {
@@ -715,7 +721,13 @@ func (s *Server) handleWebAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnreadCount(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.gmail.GetUnreadCount(r.Context()))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+	writeJSON(w, http.StatusOK, s.gmail.GetUnreadCount(ctx))
 }
 
 func (s *Server) handleMarkReadStatus(w http.ResponseWriter, r *http.Request) {
@@ -753,7 +765,13 @@ func (s *Server) handleDeleteBulkStatus(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleGetLabels(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.gmail.GetLabels(r.Context()))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+	writeJSON(w, http.StatusOK, s.gmail.GetLabels(ctx))
 }
 
 func (s *Server) handleLabelOperationStatus(w http.ResponseWriter, r *http.Request) {

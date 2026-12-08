@@ -330,6 +330,10 @@ func (m *Manager) tryRefreshToken(ctx context.Context, stored *storedToken, tok 
 		refreshed.RefreshToken = tok.RefreshToken
 	}
 
+	if ctx.Err() != nil {
+		return nil
+	}
+
 	if saveErr := saveToken(m.cfg.TokenFile, refreshed); saveErr != nil {
 		log.Printf("Failed to save refreshed token: %v", saveErr)
 	}
