@@ -234,19 +234,39 @@ func (s *Service) applyLabelOperationBackground(ctx context.Context, labelID str
 	var errs []string
 
 	for i, sender := range senders {
+		if ctx.Err() != nil {
+			s.State.UpdateLabelOperationStatus(func(st *models.LabelOperationStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
 		s.State.UpdateLabelOperationStatus(func(st *models.LabelOperationStatus) {
 			st.CurrentSender = i + 1
 			st.Progress = (i * 40) / totalSenders
 			st.Message = fmt.Sprintf("Finding emails from %s...", sender)
 		})
 
-		query := "from:" + sender
+		query, err := BuildSenderQuery(sender)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s", sender, err.Error()))
+			continue
+		}
 		if !cfg.addLabel {
-			query = fmt.Sprintf("from:%s label:%s", sender, labelName)
+			query = fmt.Sprintf("%s label:%s", query, quoteGmailValue(labelName))
 		}
 
 		pageToken := ""
 		for {
+			if ctx.Err() != nil {
+				s.State.UpdateLabelOperationStatus(func(st *models.LabelOperationStatus) {
+					st.Done = true
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Message = "Operation cancelled"
+				})
+				return
+			}
 			ids, nextToken, _, err := client.ListMessages(ctx, query, 500, pageToken)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %s", sender, err.Error()))

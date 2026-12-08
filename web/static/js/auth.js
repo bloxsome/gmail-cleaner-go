@@ -143,11 +143,7 @@ GmailCleaner.Auth = {
 
         try {
             await fetch('/api/sign-out', { method: 'POST' });
-            GmailCleaner.results = [];
-            GmailCleaner.Scanner.updateResultsBadge();
-            GmailCleaner.Scanner.displayResults();
-            document.getElementById('selectAll').checked = false;
-            this.checkStatus();
+            window.location.reload();
         } catch (error) {
             alert('Error signing out: ' + error.message);
         }

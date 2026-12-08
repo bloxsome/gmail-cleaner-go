@@ -251,16 +251,13 @@ func (m *Manager) GetGmailClient(ctx context.Context) (gmail.Client, string) {
 	return client, ""
 }
 
-// SignOut removes the stored token file and resets user and scan state.
+// SignOut removes the stored token file and resets all account-derived state.
 func (m *Manager) SignOut() models.SignOutResult {
 	if err := os.Remove(m.cfg.TokenFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("Failed to remove token file %s: %v", m.cfg.TokenFile, err)
 	}
 
-	m.state.SetCurrentUser(nil, false)
-	m.state.ResetScan()
-	m.state.ResetDeleteScan()
-	m.state.ResetMarkRead()
+	m.state.ResetAll()
 
 	return models.SignOutResult{
 		Success:        true,
@@ -490,9 +487,7 @@ func (h *OAuthCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	storedStatePtr := h.state.GetOAuthState()
 
 	if storedStatePtr == nil || *storedStatePtr == "" {
-		h.finishLocked(CallbackResult{
-			Error: "OAuth callback received but no stored state found - possible CSRF attack or state expired",
-		})
+		log.Printf("OAuth callback rejected: no stored state found")
 		h.mu.Unlock()
 		writeHTML(w, http.StatusForbidden, "<html><body><h1>Security Error</h1><p>Authentication state mismatch. Please try signing in again.</p></body></html>")
 		return
@@ -504,18 +499,14 @@ func (h *OAuthCallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		incomingState = stateVals[0]
 	}
 	if !hasState || incomingState == "" {
-		h.finishLocked(CallbackResult{
-			Error: "OAuth callback missing state parameter - possible CSRF attack or malformed request",
-		})
+		log.Printf("OAuth callback rejected: missing state parameter")
 		h.mu.Unlock()
 		writeHTML(w, http.StatusForbidden, "<html><body><h1>Security Error</h1><p>Authentication state mismatch. Please try signing in again.</p></body></html>")
 		return
 	}
 
 	if subtle.ConstantTimeCompare([]byte(incomingState), []byte(*storedStatePtr)) != 1 {
-		h.finishLocked(CallbackResult{
-			Error: "OAuth state mismatch - possible CSRF attack",
-		})
+		log.Printf("OAuth callback rejected: state mismatch")
 		h.mu.Unlock()
 		writeHTML(w, http.StatusForbidden, "<html><body><h1>Security Error</h1><p>Authentication state mismatch. Please try signing in again.</p></body></html>")
 		return

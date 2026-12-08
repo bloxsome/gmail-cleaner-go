@@ -236,6 +236,22 @@ func ValidateSender(sender string) bool {
 	return emailSenderRe.MatchString(sender) || domainSenderRe.MatchString(sender)
 }
 
+// BuildSenderQuery trims and validates sender and returns a quoted Gmail from: query
+// term to prevent Gmail search query injection.
+func BuildSenderQuery(sender string) (string, error) {
+	trimmed := strings.TrimSpace(sender)
+	if !ValidateSender(trimmed) {
+		return "", fmt.Errorf("invalid sender format: must be a valid email address or domain")
+	}
+	return fmt.Sprintf(`from:"%s"`, trimmed), nil
+}
+
+func quoteGmailValue(val string) string {
+	escaped := strings.ReplaceAll(val, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	return `"` + escaped + `"`
+}
+
 func getHeaderValue(headers []*gmailv1.MessagePartHeader, name string) string {
 	for _, h := range headers {
 		if h != nil && strings.EqualFold(h.Name, name) {

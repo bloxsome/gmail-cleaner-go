@@ -43,17 +43,41 @@ func (s *Service) MarkImportantBackground(ctx context.Context, senders []string,
 	const batchSize = 100
 
 	for i, sender := range senders {
+		if ctx.Err() != nil {
+			s.State.UpdateImportantStatus(func(st *models.ImportantStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
 		s.State.UpdateImportantStatus(func(st *models.ImportantStatus) {
 			st.CurrentSender = i + 1
 			st.Message = fmt.Sprintf("%s emails from %s...", action, sender)
 			st.Progress = (i * 100) / len(senders)
 		})
 
-		query := "from:" + sender
+		query, err := BuildSenderQuery(sender)
+		if err != nil {
+			s.State.UpdateImportantStatus(func(st *models.ImportantStatus) {
+				st.Error = models.StrPtr(err.Error())
+				st.Done = true
+				st.Message = fmt.Sprintf("Error: %s", err.Error())
+			})
+			return
+		}
 		var messageIDs []string
 		pageToken := ""
 
 		for {
+			if ctx.Err() != nil {
+				s.State.UpdateImportantStatus(func(st *models.ImportantStatus) {
+					st.Done = true
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Message = "Operation cancelled"
+				})
+				return
+			}
 			ids, nextToken, _, err := client.ListMessages(ctx, query, 500, pageToken)
 			if err != nil {
 				s.State.UpdateImportantStatus(func(st *models.ImportantStatus) {
@@ -75,6 +99,14 @@ func (s *Service) MarkImportantBackground(ctx context.Context, senders []string,
 		}
 
 		for j := 0; j < len(messageIDs); j += batchSize {
+			if ctx.Err() != nil {
+				s.State.UpdateImportantStatus(func(st *models.ImportantStatus) {
+					st.Done = true
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Message = "Operation cancelled"
+				})
+				return
+			}
 			end := j + batchSize
 			if end > len(messageIDs) {
 				end = len(messageIDs)

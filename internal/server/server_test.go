@@ -45,6 +45,7 @@ func (m *mockAuthService) SignOut() models.SignOutResult {
 
 type mockGmailService struct {
 	scanCh          chan int
+	scanFn          func(ctx context.Context, limit int)
 	markReadCh      chan int
 	deleteScanCh    chan int
 	deleteBulkCh    chan []string
@@ -64,6 +65,10 @@ type mockGmailService struct {
 }
 
 func (m *mockGmailService) ScanEmails(ctx context.Context, limit int, filters *models.Filters) {
+	if m.scanFn != nil {
+		m.scanFn(ctx, limit)
+		return
+	}
 	if m.scanCh != nil {
 		m.scanCh <- limit
 	}

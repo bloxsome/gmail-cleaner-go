@@ -100,7 +100,7 @@ func TestOAuthCallbackHandler_ValidCode(t *testing.T) {
 }
 
 func TestOAuthCallbackHandler_CSRFProtection(t *testing.T) {
-	t.Run("no stored state returns 403", func(t *testing.T) {
+	t.Run("no stored state returns 403 without finishing handler", func(t *testing.T) {
 		st := state.New()
 		h := NewOAuthCallbackHandler(st)
 		req := httptest.NewRequest(http.MethodGet, "/?state=some-state&code=abc", nil)
@@ -111,16 +111,12 @@ func TestOAuthCallbackHandler_CSRFProtection(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403, got %d", rec.Code)
 		}
-		if !h.Done() {
-			t.Fatalf("expected Done() to be true")
-		}
-		res := <-h.Result()
-		if !strings.Contains(res.Error, "no stored state") {
-			t.Fatalf("unexpected error: %q", res.Error)
+		if h.Done() {
+			t.Fatalf("expected Done() to remain false on rejected probe")
 		}
 	})
 
-	t.Run("missing state parameter returns 403", func(t *testing.T) {
+	t.Run("missing state parameter returns 403 without aborting pending flow", func(t *testing.T) {
 		st := state.New()
 		s := "expected-state"
 		st.SetOAuthState(&s)
@@ -133,34 +129,48 @@ func TestOAuthCallbackHandler_CSRFProtection(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403, got %d", rec.Code)
 		}
-		if st.GetOAuthState() != nil {
-			t.Fatalf("expected stored state to be cleared on security error")
+		if h.Done() {
+			t.Fatalf("expected Done() to remain false so valid callback can still complete")
 		}
-		res := <-h.Result()
-		if !strings.Contains(res.Error, "missing state") {
-			t.Fatalf("unexpected error: %q", res.Error)
+		if got := st.GetOAuthState(); got == nil || *got != s {
+			t.Fatalf("expected stored state to be preserved after invalid probe")
 		}
 	})
 
-	t.Run("state mismatch returns 403", func(t *testing.T) {
+	t.Run("state mismatch returns 403 and subsequent valid callback succeeds", func(t *testing.T) {
 		st := state.New()
 		s := "expected-state"
 		st.SetOAuthState(&s)
 		h := NewOAuthCallbackHandler(st)
-		req := httptest.NewRequest(http.MethodGet, "/?state=wrong-state&code=abc", nil)
-		rec := httptest.NewRecorder()
 
-		h.ServeHTTP(rec, req)
+		badReq := httptest.NewRequest(http.MethodGet, "/?state=wrong-state&code=bad", nil)
+		badRec := httptest.NewRecorder()
+		h.ServeHTTP(badRec, badReq)
 
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("expected 403, got %d", rec.Code)
+		if badRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d", badRec.Code)
 		}
-		if st.GetOAuthState() != nil {
-			t.Fatalf("expected stored state to be cleared on mismatch")
+		if h.Done() {
+			t.Fatalf("expected Done() to remain false after mismatched state")
+		}
+		if got := st.GetOAuthState(); got == nil || *got != s {
+			t.Fatalf("expected stored state to remain intact after mismatch")
+		}
+
+		// Real user callback with valid state still succeeds.
+		okReq := httptest.NewRequest(http.MethodGet, "/?state=expected-state&code=real-code", nil)
+		okRec := httptest.NewRecorder()
+		h.ServeHTTP(okRec, okReq)
+
+		if okRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for valid callback after probe, got %d", okRec.Code)
+		}
+		if !h.Done() {
+			t.Fatalf("expected Done() to be true after valid callback")
 		}
 		res := <-h.Result()
-		if !strings.Contains(res.Error, "mismatch") {
-			t.Fatalf("unexpected error: %q", res.Error)
+		if res.Code != "real-code" || res.Error != "" {
+			t.Fatalf("unexpected callback result: %+v", res)
 		}
 	})
 }
@@ -612,6 +622,26 @@ func TestGetGmailClient_AndSignOut_AndWebAuthStatus(t *testing.T) {
 			s.MarkedCount = 10
 			s.Done = true
 		})
+		st.UpdateDownloadStatus(func(s *models.DownloadStatus) {
+			s.CSVData = models.StrPtr("message_id,body\n1,secret")
+			s.Done = true
+		})
+		st.UpdateDeleteBulkStatus(func(s *models.DeleteBulkStatus) {
+			s.DeletedCount = 5
+			s.Done = true
+		})
+		st.UpdateArchiveStatus(func(s *models.ArchiveStatus) {
+			s.ArchivedCount = 4
+			s.Done = true
+		})
+		st.UpdateLabelOperationStatus(func(s *models.LabelOperationStatus) {
+			s.AffectedCount = 3
+			s.Done = true
+		})
+		st.UpdateImportantStatus(func(s *models.ImportantStatus) {
+			s.AffectedCount = 2
+			s.Done = true
+		})
 
 		res := mgr.SignOut()
 		if !res.Success || !res.ResultsCleared || res.Message != "Signed out successfully" {
@@ -628,6 +658,13 @@ func TestGetGmailClient_AndSignOut_AndWebAuthStatus(t *testing.T) {
 		}
 		if st.GetMarkReadStatus().MarkedCount != 0 || st.GetMarkReadStatus().Done {
 			t.Fatalf("expected markRead status reset")
+		}
+		if st.GetDownloadCSV() != nil || st.GetDownloadStatus().Done {
+			t.Fatalf("expected download CSV and status cleared")
+		}
+		if st.GetDeleteBulkStatus().DeletedCount != 0 || st.GetArchiveStatus().ArchivedCount != 0 ||
+			st.GetLabelOperationStatus().AffectedCount != 0 || st.GetImportantStatus().AffectedCount != 0 {
+			t.Fatalf("expected all operation statuses cleared on sign out")
 		}
 	})
 

@@ -30,15 +30,28 @@ type AppState struct {
 // New returns an initialized AppState with default "Ready" statuses.
 func New() *AppState {
 	s := &AppState{}
-	s.ResetScan()
-	s.ResetMarkRead()
-	s.ResetDeleteScan()
-	s.ResetDeleteBulk()
-	s.ResetDownload()
-	s.ResetLabelOperation()
-	s.ResetArchive()
-	s.ResetImportant()
+	s.ResetAll()
 	return s
+}
+
+// ResetAll clears all user, OAuth, scan, download, and operation state.
+func (s *AppState) ResetAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.currentUser = models.AuthStatus{Email: nil, LoggedIn: false}
+	s.pendingAuthURL = nil
+	s.pendingAuthOwner = ""
+	s.oauthState = nil
+	s.scanResults = []models.ScanResult{}
+	s.scanStatus = models.ScanStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
+	s.markReadStatus = models.MarkReadStatus{Progress: 0, Message: "Ready", Done: false, Error: nil, MarkedCount: 0}
+	s.deleteScanResults = []models.DeleteScanResult{}
+	s.deleteScanStatus = models.ScanStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
+	s.deleteBulkStatus = models.DeleteBulkStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
+	s.downloadStatus = models.DownloadStatus{Progress: 0, Message: "Ready", Done: false, Error: nil, CSVData: nil}
+	s.labelOperationStatus = models.LabelOperationStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
+	s.archiveStatus = models.ArchiveStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
+	s.importantStatus = models.ImportantStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
 }
 
 // --- Current User ---

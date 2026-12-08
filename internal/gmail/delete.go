@@ -199,11 +199,23 @@ func (s *Service) DeleteEmailsBySender(ctx context.Context, sender string) model
 		}
 	}
 
-	query := "from:" + trimmed
+	query, err := BuildSenderQuery(trimmed)
+	if err != nil {
+		return models.DeleteEmailsResult{
+			Success: false,
+			Message: "Invalid sender format. Must be a valid email address or domain.",
+		}
+	}
 	var messageIDs []string
 	pageToken := ""
 
 	for {
+		if ctx.Err() != nil {
+			return models.DeleteEmailsResult{
+				Success: false,
+				Message: "Operation cancelled",
+			}
+		}
 		ids, nextToken, _, err := client.ListMessages(ctx, query, 500, pageToken)
 		if err != nil {
 			return models.DeleteEmailsResult{
@@ -285,15 +297,36 @@ func (s *Service) DeleteEmailsBulkBackground(ctx context.Context, senders []stri
 	var errs []string
 
 	for i, sender := range senders {
+		if ctx.Err() != nil {
+			s.State.UpdateDeleteBulkStatus(func(st *models.DeleteBulkStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
+		trimmed := strings.TrimSpace(sender)
 		s.State.UpdateDeleteBulkStatus(func(st *models.DeleteBulkStatus) {
 			st.CurrentSender = i + 1
 			st.Progress = (i * 40) / totalSenders
-			st.Message = fmt.Sprintf("Finding emails from %s...", sender)
+			st.Message = fmt.Sprintf("Finding emails from %s...", trimmed)
 		})
 
-		query := "from:" + sender
+		query, err := BuildSenderQuery(trimmed)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %s", trimmed, err.Error()))
+			continue
+		}
 		pageToken := ""
 		for {
+			if ctx.Err() != nil {
+				s.State.UpdateDeleteBulkStatus(func(st *models.DeleteBulkStatus) {
+					st.Done = true
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Message = "Operation cancelled"
+				})
+				return
+			}
 			ids, nextToken, _, err := client.ListMessages(ctx, query, 500, pageToken)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s: %s", sender, err.Error()))
@@ -325,6 +358,14 @@ func (s *Service) DeleteEmailsBulkBackground(ctx context.Context, senders []stri
 	const batchSize = 1000
 	deleted := 0
 	for i := 0; i < totalEmails; i += batchSize {
+		if ctx.Err() != nil {
+			s.State.UpdateDeleteBulkStatus(func(st *models.DeleteBulkStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
 		end := i + batchSize
 		if end > totalEmails {
 			end = totalEmails

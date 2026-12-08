@@ -557,7 +557,7 @@ func TestDeleteEmailsBySender(t *testing.T) {
 func TestDeleteEmailsBulkBackground(t *testing.T) {
 	mc := &mockClient{
 		listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
-			if query == "from:a@example.com" {
+			if query == `from:"a@example.com"` {
 				return []string{"a1", "a2"}, "", 2, nil
 			}
 			return []string{"b1"}, "", 1, nil
@@ -647,7 +647,7 @@ func TestArchiveEmailsBackground(t *testing.T) {
 	if !st.Done || st.Error != nil || st.ArchivedCount != 2 || st.Progress != 100 {
 		t.Fatalf("unexpected archive status: %+v", st)
 	}
-	if len(mc.listCalls) != 1 || mc.listCalls[0].query != "from:news@example.com in:inbox" {
+	if len(mc.listCalls) != 1 || mc.listCalls[0].query != `from:"news@example.com" in:inbox` {
 		t.Errorf("unexpected archive query: %+v", mc.listCalls)
 	}
 	if len(mc.modifyCalls) != 1 || len(mc.modifyCalls[0].removeLabels) != 1 || mc.modifyCalls[0].removeLabels[0] != "INBOX" {
@@ -775,7 +775,7 @@ func TestLabelsCRUDAndBackground(t *testing.T) {
 	if !st.Done || st.Error != nil || st.AffectedCount != 2 {
 		t.Fatalf("unexpected remove label status: %+v", st)
 	}
-	if len(mc.listCalls) != 1 || mc.listCalls[0].query != "from:shop@example.com label:Receipts" {
+	if len(mc.listCalls) != 1 || mc.listCalls[0].query != `from:"shop@example.com" label:"Receipts"` {
 		t.Errorf("expected query with label name, got %+v", mc.listCalls)
 	}
 	if len(mc.modifyCalls) != 1 || mc.modifyCalls[0].removeLabels[0] != "L3" {
@@ -901,6 +901,23 @@ func TestSanitizeCSVCell(t *testing.T) {
 	for _, tc := range cases {
 		if got := sanitizeCSVCell(tc.in); got != tc.want {
 			t.Errorf("sanitizeCSVCell(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBuildSenderQuery_RejectsInjection(t *testing.T) {
+	if q, err := BuildSenderQuery("  user@example.com  "); err != nil || q != `from:"user@example.com"` {
+		t.Fatalf("expected quoted valid sender, got %q err=%v", q, err)
+	}
+	injections := []string{
+		"a@example.com OR in:anywhere",
+		"a@example.com\" OR has:attachment",
+		"in:anywhere",
+		"",
+	}
+	for _, bad := range injections {
+		if _, err := BuildSenderQuery(bad); err == nil {
+			t.Errorf("expected BuildSenderQuery(%q) to fail", bad)
 		}
 	}
 }

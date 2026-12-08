@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bloxsome/gmail-cleaner-go/internal/config"
+	"github.com/bloxsome/gmail-cleaner-go/internal/gmail"
 )
 
 const (
@@ -94,6 +95,26 @@ func (st *sessionStore) get(sessionID string) (sessionEntry, bool) {
 		return sessionEntry{}, false
 	}
 	return entry, true
+}
+
+func (st *sessionStore) delete(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	st.mu.Lock()
+	delete(st.sessions, sessionID)
+	st.mu.Unlock()
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
 }
 
 func randomToken(n int) (string, error) {
@@ -305,19 +326,25 @@ func (s *Server) ensureSession(w http.ResponseWriter, r *http.Request) (sessionI
 	return sid, csrf, true
 }
 
-func validateSenders(senders []string, requireNonEmpty bool) error {
+func validateSenders(senders []string, requireNonEmpty bool) ([]string, error) {
 	if requireNonEmpty && len(senders) == 0 {
-		return fmt.Errorf("At least one sender is required")
+		return nil, fmt.Errorf("At least one sender is required")
 	}
 	if len(senders) > maxSenders {
-		return fmt.Errorf("Too many senders: maximum is %d", maxSenders)
+		return nil, fmt.Errorf("Too many senders: maximum is %d", maxSenders)
 	}
+	cleaned := make([]string, 0, len(senders))
 	for _, sender := range senders {
-		if len(sender) > maxSenderLen {
-			return fmt.Errorf("Sender value exceeds maximum length of %d characters", maxSenderLen)
+		trimmed := strings.TrimSpace(sender)
+		if len(trimmed) > maxSenderLen {
+			return nil, fmt.Errorf("Sender value exceeds maximum length of %d characters", maxSenderLen)
 		}
+		if !gmail.ValidateSender(trimmed) {
+			return nil, fmt.Errorf("Invalid sender format: must be a valid email address or domain")
+		}
+		cleaned = append(cleaned, trimmed)
 	}
-	return nil
+	return cleaned, nil
 }
 
 func (s *Server) tryStartOp(name string) (release func(), ok bool) {

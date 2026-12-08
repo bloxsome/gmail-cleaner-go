@@ -2,10 +2,12 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bloxsome/gmail-cleaner-go/internal/config"
 	"github.com/bloxsome/gmail-cleaner-go/internal/models"
@@ -226,4 +228,82 @@ func TestSenderBoundsAndSingleFlightConflict(t *testing.T) {
 	}
 	// Unblock first scan goroutine.
 	<-gmailSvc.scanCh
+}
+
+func TestSenderQueryInjectionRejected(t *testing.T) {
+	srv, _, _, _ := newTestServer(t)
+
+	payload := `{"senders":["a@example.com OR in:anywhere"]}`
+	for _, path := range []string{"/api/delete-emails-bulk", "/api/archive", "/api/mark-important", "/api/download-emails"} {
+		w := doRequest(srv, http.MethodPost, path, payload)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST %s with injected sender status = %d, want 400", path, w.Code)
+		}
+	}
+
+	wSingle := doRequest(srv, http.MethodPost, "/api/delete-emails", `{"sender":"a@example.com OR in:anywhere"}`)
+	if wSingle.Code != http.StatusBadRequest {
+		t.Errorf("POST /api/delete-emails with injected sender status = %d, want 400", wSingle.Code)
+	}
+}
+
+func TestSignOutCancelsOpsWipesStateAndInvalidatesSession(t *testing.T) {
+	srv, st, _, gmailSvc := newTestServer(t)
+
+	// Populate downloadable CSV data before sign-out.
+	st.UpdateDownloadStatus(func(ds *models.DownloadStatus) {
+		ds.CSVData = models.StrPtr("message_id,body\n1,secret")
+	})
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	gmailSvc.scanFn = func(ctx context.Context, limit int) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+	}
+
+	cookie, csrf := initTestSession(srv)
+
+	// Start a background scan.
+	rScan := httptest.NewRequest(http.MethodPost, "http://localhost:8766/api/scan", bytes.NewBufferString(`{"limit":10}`))
+	rScan.Host = "localhost:8766"
+	rScan.Header.Set("Content-Type", "application/json")
+	rScan.Header.Set("Origin", "http://localhost:8766")
+	rScan.Header.Set(csrfHeaderName, csrf)
+	rScan.AddCookie(cookie)
+	wScan := httptest.NewRecorder()
+	srv.ServeHTTP(wScan, rScan)
+	if wScan.Code != http.StatusOK {
+		t.Fatalf("POST /api/scan status = %d, want 200", wScan.Code)
+	}
+	<-started
+
+	// Sign out must cancel the running scan, wait for it, and invalidate the session cookie.
+	rOut := httptest.NewRequest(http.MethodPost, "http://localhost:8766/api/sign-out", nil)
+	rOut.Host = "localhost:8766"
+	rOut.Header.Set("Origin", "http://localhost:8766")
+	rOut.Header.Set(csrfHeaderName, csrf)
+	rOut.AddCookie(cookie)
+	wOut := httptest.NewRecorder()
+	srv.ServeHTTP(wOut, rOut)
+	if wOut.Code != http.StatusOK {
+		t.Fatalf("POST /api/sign-out status = %d, want 200", wOut.Code)
+	}
+
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected in-flight scan context to be cancelled on sign-out")
+	}
+
+	// Old session cookie must now be rejected on /api/download-csv.
+	rCSV := httptest.NewRequest(http.MethodGet, "http://localhost:8766/api/download-csv", nil)
+	rCSV.Host = "localhost:8766"
+	rCSV.AddCookie(cookie)
+	wCSV := httptest.NewRecorder()
+	srv.ServeHTTP(wCSV, rCSV)
+	if wCSV.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/download-csv with signed-out session status = %d, want 401", wCSV.Code)
+	}
 }

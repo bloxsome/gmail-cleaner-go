@@ -38,17 +38,42 @@ func (s *Service) ArchiveEmailsBackground(ctx context.Context, senders []string)
 	const batchSize = 100
 
 	for i, sender := range senders {
+		if ctx.Err() != nil {
+			s.State.UpdateArchiveStatus(func(st *models.ArchiveStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
 		s.State.UpdateArchiveStatus(func(st *models.ArchiveStatus) {
 			st.CurrentSender = i + 1
 			st.Message = fmt.Sprintf("Archiving emails from %s...", sender)
 			st.Progress = (i * 100) / len(senders)
 		})
 
-		query := fmt.Sprintf("from:%s in:inbox", sender)
+		fromQuery, err := BuildSenderQuery(sender)
+		if err != nil {
+			s.State.UpdateArchiveStatus(func(st *models.ArchiveStatus) {
+				st.Error = models.StrPtr(err.Error())
+				st.Done = true
+				st.Message = fmt.Sprintf("Error: %s", err.Error())
+			})
+			return
+		}
+		query := fromQuery + " in:inbox"
 		var messageIDs []string
 		pageToken := ""
 
 		for {
+			if ctx.Err() != nil {
+				s.State.UpdateArchiveStatus(func(st *models.ArchiveStatus) {
+					st.Done = true
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Message = "Operation cancelled"
+				})
+				return
+			}
 			ids, nextToken, _, err := client.ListMessages(ctx, query, 500, pageToken)
 			if err != nil {
 				s.State.UpdateArchiveStatus(func(st *models.ArchiveStatus) {
@@ -70,6 +95,14 @@ func (s *Service) ArchiveEmailsBackground(ctx context.Context, senders []string)
 		}
 
 		for j := 0; j < len(messageIDs); j += batchSize {
+			if ctx.Err() != nil {
+				s.State.UpdateArchiveStatus(func(st *models.ArchiveStatus) {
+					st.Done = true
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Message = "Operation cancelled"
+				})
+				return
+			}
 			end := j + batchSize
 			if end > len(messageIDs) {
 				end = len(messageIDs)
