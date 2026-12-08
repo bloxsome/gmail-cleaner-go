@@ -82,6 +82,33 @@ GmailCleaner.UI = {
         sidebar.classList.toggle('open');
     },
 
+    initTheme() {
+        const saved = localStorage.getItem('gmail-cleaner-theme');
+        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        this.applyTheme(saved || (prefersDark ? 'dark' : 'light'));
+    },
+
+    toggleTheme() {
+        const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+        const next = current === 'dark' ? 'light' : 'dark';
+        localStorage.setItem('gmail-cleaner-theme', next);
+        this.applyTheme(next);
+    },
+
+    applyTheme(theme) {
+        if (theme === 'dark') {
+            document.documentElement.setAttribute('data-theme', 'dark');
+        } else {
+            document.documentElement.removeAttribute('data-theme');
+        }
+        const sun = document.getElementById('themeIconSun');
+        const moon = document.getElementById('themeIconMoon');
+        if (sun && moon) {
+            sun.classList.toggle('hidden', theme !== 'dark');
+            moon.classList.toggle('hidden', theme === 'dark');
+        }
+    },
+
     // Toast notification system
     showToast(message, type = 'success', duration = 5000, tip = null) {
         // Create toast container if it doesn't exist

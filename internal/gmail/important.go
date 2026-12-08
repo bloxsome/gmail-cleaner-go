@@ -3,7 +3,6 @@ package gmail
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/bloxsome/gmail-cleaner-go/internal/models"
 )
@@ -40,7 +39,7 @@ func (s *Service) MarkImportantBackground(ctx context.Context, senders []string,
 	}
 
 	totalAffected := 0
-	const batchSize = 100
+	const batchSize = maxBatchModifySize
 
 	for i, sender := range senders {
 		if ctx.Err() != nil {
@@ -129,10 +128,6 @@ func (s *Service) MarkImportantBackground(ctx context.Context, senders []string,
 				return
 			}
 			totalAffected += len(chunk)
-
-			if totalAffected > 0 && totalAffected%500 == 0 {
-				s.sleep(500 * time.Millisecond)
-			}
 		}
 	}
 

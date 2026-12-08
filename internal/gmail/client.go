@@ -28,6 +28,7 @@ const (
 	defaultQuotaRatePerSec = 85.0
 	defaultQuotaBurst      = 150.0
 	maxBatchWorkers        = 5
+	maxBatchModifySize     = 1000
 	maxRetryAttempts       = 6
 	baseRetryBackoff       = 1 * time.Second
 	maxRetryBackoff        = 32 * time.Second

@@ -3,7 +3,6 @@ package gmail
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/bloxsome/gmail-cleaner-go/internal/models"
 )
@@ -35,7 +34,7 @@ func (s *Service) ArchiveEmailsBackground(ctx context.Context, senders []string)
 	}
 
 	totalArchived := 0
-	const batchSize = 100
+	const batchSize = maxBatchModifySize
 
 	for i, sender := range senders {
 		if ctx.Err() != nil {
@@ -118,10 +117,6 @@ func (s *Service) ArchiveEmailsBackground(ctx context.Context, senders []string)
 				return
 			}
 			totalArchived += len(chunk)
-
-			if (j+batchSize)%500 == 0 {
-				s.sleep(500 * time.Millisecond)
-			}
 		}
 	}
 

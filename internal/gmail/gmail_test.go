@@ -538,13 +538,13 @@ func TestDeleteEmailsBySender(t *testing.T) {
 		t.Fatalf("expected invalid sender to fail")
 	}
 
-	// Valid sender deletes in chunks of 100 and removes from state.
+	// Valid sender deletes in optimal chunks of 1000 and removes from state.
 	res := svc.DeleteEmailsBySender(context.Background(), " spam@bad.com ")
 	if !res.Success || res.Deleted != 150 || res.SizeFreed != 99999 {
 		t.Fatalf("unexpected delete result: %+v", res)
 	}
-	if len(mc.modifyCalls) != 2 || len(mc.modifyCalls[0].ids) != 100 || len(mc.modifyCalls[1].ids) != 50 {
-		t.Fatalf("expected 2 chunks (100, 50), got %+v", mc.modifyCalls)
+	if len(mc.modifyCalls) != 1 || len(mc.modifyCalls[0].ids) != 150 {
+		t.Fatalf("expected 1 optimal batchModify chunk of 150, got %+v", mc.modifyCalls)
 	}
 	if len(mc.modifyCalls[0].addLabels) != 1 || mc.modifyCalls[0].addLabels[0] != "TRASH" {
 		t.Errorf("expected TRASH addLabel, got %+v", mc.modifyCalls[0])
@@ -989,5 +989,62 @@ func TestDoWithRetry_ExponentialBackoffAndCancel(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestCrossSectionMetadataCache(t *testing.T) {
+	batchCalls := 0
+	mc := &mockClient{
+		listMessagesFn: func(ctx context.Context, query string, maxResults int64, pageToken string) ([]string, string, int64, error) {
+			return []string{"m1", "m2"}, "", 2, nil
+		},
+		batchMetadataFn: func(ctx context.Context, ids []string, headers []string) []*gmailv1.Message {
+			batchCalls++
+			out := make([]*gmailv1.Message, 0, len(ids))
+			for _, id := range ids {
+				out = append(out, &gmailv1.Message{
+					Id:           id,
+					SizeEstimate: 1024,
+					Payload: &gmailv1.MessagePart{
+						Headers: []*gmailv1.MessagePartHeader{
+							{Name: "From", Value: "News <news@example.com>"},
+							{Name: "Subject", Value: "Weekly Digest"},
+							{Name: "Date", Value: "Mon, 01 Jan 2026 10:00:00 +0000"},
+							{Name: "List-Unsubscribe", Value: "<https://example.com/unsub>"},
+							{Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click"},
+						},
+					},
+				})
+			}
+			return out
+		},
+	}
+
+	svc := newTestService(mc, "")
+
+	// First scan in Unsubscribe fetches metadata from Gmail API once.
+	svc.ScanEmails(context.Background(), 10, nil)
+	if batchCalls != 1 {
+		t.Fatalf("expected 1 batch metadata API call on first scan, got %d", batchCalls)
+	}
+	if len(svc.State.GetScanResults()) != 1 {
+		t.Fatalf("expected 1 unsubscribe result")
+	}
+
+	// Second scan in Delete Emails reuses cached metadata -> 0 additional metadata API calls!
+	svc.ScanSendersForDelete(context.Background(), 10, nil)
+	if batchCalls != 1 {
+		t.Fatalf("expected 0 additional batch metadata API calls on Delete scan (cache hit), got total %d", batchCalls)
+	}
+	delRes := svc.State.GetDeleteScanResults()
+	if len(delRes) != 1 || delRes[0].Count != 2 {
+		t.Fatalf("expected cached delete scan results with count=2, got %+v", delRes)
+	}
+
+	// ResetAll (sign-out) clears the cache.
+	svc.State.ResetAll()
+	_, missing := svc.State.GetCachedMessages([]string{"m1", "m2"})
+	if len(missing) != 2 {
+		t.Fatalf("expected cache cleared on ResetAll, got missing=%v", missing)
 	}
 }

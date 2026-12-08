@@ -3,10 +3,12 @@
 /* Cards */
 .card {
     background: var(--card-bg);
+    border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-sm);
-    margin-bottom: 16px;
+    margin-bottom: 18px;
     overflow: hidden;
+    transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .card-header {
@@ -31,9 +33,10 @@
 
 .content-header h1 {
     font-size: 24px;
-    font-weight: 400;
+    font-weight: 600;
+    letter-spacing: -0.02em;
     color: var(--text-primary);
-    margin-bottom: 4px;
+    margin-bottom: 6px;
 }
 
 .content-header p {
@@ -86,21 +89,27 @@
 .form-select:focus {
     outline: none;
     border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 /* Buttons */
 .btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 8px;
-    padding: 10px 24px;
+    padding: 10px 20px;
     font-size: 14px;
     font-weight: 500;
     border: none;
     border-radius: var(--radius-sm);
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
     text-decoration: none;
+}
+
+.btn:active:not(:disabled) {
+    transform: translateY(1px);
 }
 
 .btn-primary {
@@ -1046,4 +1055,148 @@
 .label-stats {
     font-size: 12px;
     color: var(--text-tertiary);
+}
+
+/* === Optimized Layout Styles === */
+.view-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+
+.view-header-text h1 {
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+    margin-bottom: 4px;
+}
+
+.view-header-text p {
+    font-size: 13.5px;
+    color: var(--text-secondary);
+}
+
+.hint-pill {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-color);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.view-header-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    padding: 6px 8px 6px 14px;
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+}
+
+.inline-select-label {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+}
+
+.compact-select {
+    width: auto;
+    min-width: 130px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+}
+
+.progress-strip .card-body {
+    padding: 14px 20px;
+}
+
+.sticky-toolbar {
+    position: sticky;
+    top: 64px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    padding: 10px 16px;
+    box-shadow: var(--shadow-sm);
+}
+
+.toolbar-search {
+    flex: 1 1 200px;
+    max-width: 340px;
+}
+
+.search-input {
+    width: 100%;
+    padding: 7px 12px;
+    font-size: 13px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    color: var(--text-primary);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.search-input:focus {
+    outline: none;
+    background: var(--card-bg);
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.toolbar-actions .btn-action {
+    padding: 7px 12px;
+    font-size: 13px;
+}
+
+.markread-grid {
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.5fr);
+    gap: 18px;
+    align-items: stretch;
+}
+
+@media (max-width: 820px) {
+    .markread-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.login-card {
+    max-width: 460px;
+    margin: 48px auto;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 44px 36px;
+    box-shadow: var(--shadow-md);
+}
+
+.empty-state .empty-icon {
+    color: var(--text-muted);
+    opacity: 0.45;
+    margin-bottom: 12px;
 }

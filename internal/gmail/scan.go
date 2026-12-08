@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	gmailv1 "google.golang.org/api/gmail/v1"
+
 	"github.com/bloxsome/gmail-cleaner-go/internal/models"
 )
 
@@ -85,18 +87,29 @@ func (s *Service) ScanEmails(ctx context.Context, limit int, filters *models.Fil
 	})
 
 	unsubscribeData := make(map[string]*models.ScanResult)
-	metadataHeaders := []string{"From", "Subject", "Date", "List-Unsubscribe", "List-Unsubscribe-Post"}
 	const batchSize = 100
 	processed := 0
+	fetchedBatches := 0
 
 	for i := 0; i < total; i += batchSize {
+		if ctx.Err() != nil {
+			s.State.UpdateScanStatus(func(st *models.ScanStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
 		end := i + batchSize
 		if end > total {
 			end = total
 		}
 		batchIDs := messageIDs[i:end]
 
-		msgs := client.BatchGetMessagesMetadata(ctx, batchIDs, metadataHeaders)
+		msgs, hitAPI := s.fetchMessagesMetadataCached(ctx, client, batchIDs)
+		if hitAPI {
+			fetchedBatches++
+		}
 		for _, msg := range msgs {
 			processed++
 			if msg == nil || msg.Payload == nil {
@@ -146,7 +159,7 @@ func (s *Service) ScanEmails(ctx context.Context, limit int, filters *models.Fil
 			st.Message = fmt.Sprintf("Scanned %d/%d emails (%d found)", processed, total, foundCount)
 		})
 
-		if (i/batchSize+1)%5 == 0 {
+		if hitAPI && fetchedBatches%5 == 0 {
 			s.sleep(300 * time.Millisecond)
 		}
 	}
@@ -167,6 +180,30 @@ func (s *Service) ScanEmails(ctx context.Context, limit int, filters *models.Fil
 		st.Message = fmt.Sprintf("Found %d subscriptions", len(results))
 		st.Done = true
 	})
+}
+
+var sharedMetadataHeaders = []string{"From", "Subject", "Date", "List-Unsubscribe", "List-Unsubscribe-Post"}
+
+// fetchMessagesMetadataCached returns metadata for batchIDs in order, fetching only uncached IDs from Gmail.
+func (s *Service) fetchMessagesMetadataCached(ctx context.Context, client Client, batchIDs []string) ([]*gmailv1.Message, bool) {
+	cached, missing := s.State.GetCachedMessages(batchIDs)
+	hitAPI := false
+	if len(missing) > 0 {
+		hitAPI = true
+		fetched := client.BatchGetMessagesMetadata(ctx, missing, sharedMetadataHeaders)
+		s.State.PutCachedMessages(fetched)
+		for _, msg := range fetched {
+			if msg != nil && msg.Id != "" {
+				cached[msg.Id] = msg
+			}
+		}
+	}
+
+	out := make([]*gmailv1.Message, len(batchIDs))
+	for i, id := range batchIDs {
+		out[i] = cached[id]
+	}
+	return out, hitAPI
 }
 
 func updateDateRange(entry *models.ScanResult, emailDate string) {

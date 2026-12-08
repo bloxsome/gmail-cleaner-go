@@ -59,13 +59,62 @@ func (s *Service) MarkEmailsAsRead(ctx context.Context, count int, filters *mode
 
 	markAll := count == 0
 	const pageSize int64 = 500
-	const batchSize = 100
 	marked := 0
 	remaining := count
 	pageToken := ""
+	pending := make([]string, 0, maxBatchModifySize)
+
+	flushPending := func(flushAll bool) bool {
+		for len(pending) >= maxBatchModifySize || (flushAll && len(pending) > 0) {
+			if ctx.Err() != nil {
+				s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
+					st.Error = models.StrPtr("Operation cancelled")
+					st.Done = true
+				})
+				return false
+			}
+			n := len(pending)
+			if n > maxBatchModifySize {
+				n = maxBatchModifySize
+			}
+			chunk := pending[:n]
+			pending = pending[n:]
+
+			if err := client.BatchModifyMessages(ctx, chunk, nil, []string{"UNREAD"}); err != nil {
+				s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
+					st.Error = models.StrPtr(err.Error())
+					st.Done = true
+				})
+				return false
+			}
+
+			marked += len(chunk)
+			s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
+				st.MarkedCount = marked
+				if !markAll && count > 0 {
+					st.Progress = (marked * 100) / count
+				}
+				st.Message = fmt.Sprintf("Marked %d as read...", marked)
+			})
+		}
+		return true
+	}
 
 	for {
-		ids, nextToken, _, err := client.ListMessages(ctx, query, pageSize, pageToken)
+		if ctx.Err() != nil {
+			s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Done = true
+			})
+			return
+		}
+
+		reqMax := pageSize
+		if !markAll && int64(remaining) < reqMax {
+			reqMax = int64(remaining)
+		}
+
+		ids, nextToken, _, err := client.ListMessages(ctx, query, reqMax, pageToken)
 		if err != nil {
 			s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
 				st.Error = models.StrPtr(err.Error())
@@ -85,26 +134,9 @@ func (s *Service) MarkEmailsAsRead(ctx context.Context, count int, filters *mode
 			remaining -= len(ids)
 		}
 
-		for i := 0; i < len(ids); i += batchSize {
-			end := i + batchSize
-			if end > len(ids) {
-				end = len(ids)
-			}
-			chunk := ids[i:end]
-
-			if err := client.BatchModifyMessages(ctx, chunk, nil, []string{"UNREAD"}); err != nil {
-				s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
-					st.Error = models.StrPtr(err.Error())
-					st.Done = true
-				})
-				return
-			}
-
-			marked += len(chunk)
-			s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {
-				st.MarkedCount = marked
-				st.Message = fmt.Sprintf("Marked %d as read...", marked)
-			})
+		pending = append(pending, ids...)
+		if !flushPending(false) {
+			return
 		}
 
 		if !markAll && remaining <= 0 {
@@ -115,6 +147,10 @@ func (s *Service) MarkEmailsAsRead(ctx context.Context, count int, filters *mode
 		if pageToken == "" {
 			break
 		}
+	}
+
+	if !flushPending(true) {
+		return
 	}
 
 	s.State.UpdateMarkReadStatus(func(st *models.MarkReadStatus) {

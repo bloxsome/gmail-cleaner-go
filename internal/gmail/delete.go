@@ -83,18 +83,29 @@ func (s *Service) ScanSendersForDelete(ctx context.Context, limit int, filters *
 	})
 
 	senderCounts := make(map[string]*models.DeleteScanResult)
-	metadataHeaders := []string{"From", "Subject", "Date"}
 	const batchSize = 100
 	processed := 0
+	fetchedBatches := 0
 
 	for i := 0; i < total; i += batchSize {
+		if ctx.Err() != nil {
+			s.State.UpdateDeleteScanStatus(func(st *models.ScanStatus) {
+				st.Done = true
+				st.Error = models.StrPtr("Operation cancelled")
+				st.Message = "Operation cancelled"
+			})
+			return
+		}
 		end := i + batchSize
 		if end > total {
 			end = total
 		}
 		batchIDs := messageIDs[i:end]
 
-		msgs := client.BatchGetMessagesMetadata(ctx, batchIDs, metadataHeaders)
+		msgs, hitAPI := s.fetchMessagesMetadataCached(ctx, client, batchIDs)
+		if hitAPI {
+			fetchedBatches++
+		}
 		for _, msg := range msgs {
 			processed++
 			if msg == nil || msg.Payload == nil {
@@ -143,7 +154,7 @@ func (s *Service) ScanSendersForDelete(ctx context.Context, limit int, filters *
 			st.Message = fmt.Sprintf("Scanned %d/%d emails", processed, total)
 		})
 
-		if (i/batchSize+1)%5 == 0 {
+		if hitAPI && fetchedBatches%5 == 0 {
 			s.sleep(300 * time.Millisecond)
 		}
 	}
@@ -237,7 +248,7 @@ func (s *Service) DeleteEmailsBySender(ctx context.Context, sender string) model
 		}
 	}
 
-	const batchSize = 100
+	const batchSize = maxBatchModifySize
 	deleted := 0
 	for i := 0; i < len(messageIDs); i += batchSize {
 		end := i + batchSize
@@ -355,7 +366,7 @@ func (s *Service) DeleteEmailsBulkBackground(ctx context.Context, senders []stri
 		st.Message = fmt.Sprintf("Deleting %d emails...", totalEmails)
 	})
 
-	const batchSize = 1000
+	const batchSize = maxBatchModifySize0
 	deleted := 0
 	for i := 0; i < totalEmails; i += batchSize {
 		if ctx.Err() != nil {

@@ -36,6 +36,7 @@ window.GmailCleaner = {
 
 // Initialize on page load
 document.addEventListener('DOMContentLoaded', () => {
+    GmailCleaner.UI.initTheme();
     GmailCleaner.Auth.checkStatus();
     GmailCleaner.Auth.checkWebAuthMode();
     GmailCleaner.UI.setupNavigation();

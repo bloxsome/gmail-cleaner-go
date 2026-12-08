@@ -239,9 +239,25 @@ GmailCleaner.Scanner = {
 
     toggleSelectAll() {
         const selectAll = document.getElementById('selectAll');
-        document.querySelectorAll('.result-cb').forEach(cb => {
+        document.querySelectorAll('#resultsList .result-item:not(.hidden) .result-cb').forEach(cb => {
             cb.checked = selectAll.checked;
         });
+    },
+
+    filterDisplayed(query) {
+        const q = (query || '').trim().toLowerCase();
+        const items = document.querySelectorAll('#resultsList .result-item');
+        let visible = 0;
+        items.forEach(item => {
+            const text = item.textContent.toLowerCase();
+            const match = !q || text.includes(q);
+            item.classList.toggle('hidden', !match);
+            if (match) visible++;
+        });
+        const badge = document.getElementById('resultsBadge');
+        if (badge) {
+            badge.textContent = q ? `${visible} / ${GmailCleaner.results.length}` : GmailCleaner.results.length;
+        }
     },
 
     async unsubscribeSelected() {

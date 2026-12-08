@@ -3,8 +3,12 @@ package state
 import (
 	"sync"
 
+	gmailv1 "google.golang.org/api/gmail/v1"
+
 	"github.com/bloxsome/gmail-cleaner-go/internal/models"
 )
+
+const maxCachedMessages = 25000
 
 // AppState holds thread-safe runtime state for background operations, results,
 // and OAuth flow coordination.
@@ -25,6 +29,7 @@ type AppState struct {
 	labelOperationStatus models.LabelOperationStatus
 	archiveStatus        models.ArchiveStatus
 	importantStatus      models.ImportantStatus
+	msgMetaCache         map[string]*gmailv1.Message
 }
 
 // New returns an initialized AppState with default "Ready" statuses.
@@ -52,6 +57,46 @@ func (s *AppState) ResetAll() {
 	s.labelOperationStatus = models.LabelOperationStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
 	s.archiveStatus = models.ArchiveStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
 	s.importantStatus = models.ImportantStatus{Progress: 0, Message: "Ready", Done: false, Error: nil}
+	s.msgMetaCache = make(map[string]*gmailv1.Message)
+}
+
+// GetCachedMessages returns cached message metadata for ids and the subset of IDs not yet cached.
+func (s *AppState) GetCachedMessages(ids []string) (map[string]*gmailv1.Message, []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cached := make(map[string]*gmailv1.Message, len(ids))
+	missing := make([]string, 0)
+	for _, id := range ids {
+		if msg, ok := s.msgMetaCache[id]; ok && msg != nil {
+			cached[id] = msg
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	return cached, missing
+}
+
+// PutCachedMessages stores fetched message metadata in the session cache (bounded to maxCachedMessages).
+func (s *AppState) PutCachedMessages(msgs []*gmailv1.Message) {
+	if len(msgs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.msgMetaCache == nil {
+		s.msgMetaCache = make(map[string]*gmailv1.Message)
+	}
+	for _, msg := range msgs {
+		if msg == nil || msg.Id == "" {
+			continue
+		}
+		if len(s.msgMetaCache) >= maxCachedMessages {
+			if _, exists := s.msgMetaCache[msg.Id]; !exists {
+				continue
+			}
+		}
+		s.msgMetaCache[msg.Id] = msg
+	}
 }
 
 // --- Current User ---

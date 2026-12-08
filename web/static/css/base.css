@@ -1,27 +1,51 @@
 /* Base Styles - Variables, Reset, Typography */
 
 :root {
-    --primary-color: #1a73e8;
-    --primary-hover: #1557b0;
-    --danger-color: #ea4335;
-    --danger-hover: #c5221f;
-    --success-color: #34a853;
-    --warning-color: #fbbc04;
-    --bg-color: #f6f8fc;
-    --sidebar-bg: #f6f8fc;
+    --primary-color: #2563eb;
+    --primary-hover: #1d4ed8;
+    --danger-color: #dc2626;
+    --danger-hover: #b91c1c;
+    --success-color: #10b981;
+    --warning-color: #f59e0b;
+    --bg-color: #f8fafc;
+    --sidebar-bg: #ffffff;
     --card-bg: #ffffff;
-    --border-color: #e0e0e0;
-    --text-primary: #202124;
-    --text-secondary: #5f6368;
-    --text-muted: #80868b;
-    --hover-bg: #f1f3f4;
-    --active-bg: #e8f0fe;
-    --shadow-sm: 0 1px 2px 0 rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15);
-    --shadow-md: 0 1px 3px 0 rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15);
-    --radius-sm: 4px;
-    --radius-md: 8px;
+    --surface-subtle: #f1f5f9;
+    --border-color: #e2e8f0;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --hover-bg: #f1f5f9;
+    --active-bg: #eff6ff;
+    --focus-ring: rgba(37, 99, 235, 0.18);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08), 0 2px 4px rgba(15, 23, 42, 0.04);
+    --radius-sm: 8px;
+    --radius-md: 12px;
     --radius-lg: 16px;
     --radius-full: 9999px;
+}
+
+[data-theme="dark"] {
+    --primary-color: #3b82f6;
+    --primary-hover: #60a5fa;
+    --danger-color: #ef4444;
+    --danger-hover: #f87171;
+    --success-color: #10b981;
+    --warning-color: #f59e0b;
+    --bg-color: #0b1120;
+    --sidebar-bg: #111827;
+    --card-bg: #1e293b;
+    --surface-subtle: #0f172a;
+    --border-color: #334155;
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
+    --hover-bg: #273449;
+    --active-bg: rgba(59, 130, 246, 0.16);
+    --focus-ring: rgba(59, 130, 246, 0.28);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 * {
@@ -31,10 +55,12 @@
 }
 
 body {
-    font-family: 'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     background-color: var(--bg-color);
     color: var(--text-primary);
     line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 /* Utilities */

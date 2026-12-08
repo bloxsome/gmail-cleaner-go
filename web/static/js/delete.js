@@ -200,9 +200,25 @@ GmailCleaner.Delete = {
 
     toggleSelectAll() {
         const selectAll = document.getElementById('deleteSelectAll');
-        document.querySelectorAll('.delete-cb').forEach(cb => {
+        document.querySelectorAll('#deleteResultsList .result-item:not(.hidden) .delete-cb').forEach(cb => {
             cb.checked = selectAll.checked;
         });
+    },
+
+    filterDisplayed(query) {
+        const q = (query || '').trim().toLowerCase();
+        const items = document.querySelectorAll('#deleteResultsList .result-item');
+        let visible = 0;
+        items.forEach(item => {
+            const text = item.textContent.toLowerCase();
+            const match = !q || text.includes(q);
+            item.classList.toggle('hidden', !match);
+            if (match) visible++;
+        });
+        const badge = document.getElementById('deleteSendersBadge');
+        if (badge) {
+            badge.textContent = q ? `${visible} / ${GmailCleaner.deleteResults.length}` : GmailCleaner.deleteResults.length;
+        }
     },
 
     async deleteSenderEmails(index) {
