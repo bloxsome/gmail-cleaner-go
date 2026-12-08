@@ -1,0 +1,16 @@
+services:
+  gmail-cleaner:
+    build: .
+    ports:
+      - "8766:8766" # Web UI
+      - "8767:8767" # OAuth callback
+    volumes:
+      - ./credentials.json:/app/credentials.json:ro
+      - ./data:/app/data
+    environment:
+      - WEB_AUTH=true
+      # Uncomment and set OAUTH_HOST if accessing via custom domain or server IP
+      # - OAUTH_HOST=gmail.example.com
+      # Uncomment and set OAUTH_EXTERNAL_PORT if using custom port mapping
+      # - OAUTH_EXTERNAL_PORT=18767
+    restart: unless-stopped
