@@ -74,8 +74,9 @@ type Server struct {
 	opCtx      context.Context
 	opCancel   context.CancelFunc
 	opWG       *sync.WaitGroup
+	opGen      uint64
 	signingOut bool
-	activeOps  map[string]bool
+	activeOps  map[string]uint64
 }
 
 // New constructs a configured HTTP Server with all UI, static, action, and status routes.
@@ -110,7 +111,8 @@ func New(cfg *config.Settings, st *state.AppState, authSvc AuthService, gmailSvc
 		opCtx:     opCtx,
 		opCancel:  opCancel,
 		opWG:      &sync.WaitGroup{},
-		activeOps: make(map[string]bool),
+		opGen:     1,
+		activeOps: make(map[string]uint64),
 	}
 
 	s.registerRoutes(staticFS)
@@ -139,11 +141,12 @@ func (s *Server) runBackgroundOp(opName string, fn func(ctx context.Context)) (b
 		s.opCtxMu.Unlock()
 		return false, "Sign-out is in progress"
 	}
-	if s.activeOps[opName] {
+	if _, active := s.activeOps[opName]; active {
 		s.opCtxMu.Unlock()
 		return false, ""
 	}
-	s.activeOps[opName] = true
+	gen := s.opGen
+	s.activeOps[opName] = gen
 	ctx := s.opCtx
 	wg := s.opWG
 	wg.Add(1)
@@ -153,7 +156,9 @@ func (s *Server) runBackgroundOp(opName string, fn func(ctx context.Context)) (b
 		defer wg.Done()
 		defer func() {
 			s.opCtxMu.Lock()
-			delete(s.activeOps, opName)
+			if s.activeOps[opName] == gen {
+				delete(s.activeOps, opName)
+			}
 			s.opCtxMu.Unlock()
 		}()
 		fn(ctx)
@@ -161,24 +166,49 @@ func (s *Server) runBackgroundOp(opName string, fn func(ctx context.Context)) (b
 	return true, ""
 }
 
-func (s *Server) beginSignOut() (context.CancelFunc, *sync.WaitGroup) {
+func (s *Server) beginSyncOp(reqCtx context.Context) (context.Context, func(), bool) {
+	s.opCtxMu.Lock()
+	if s.signingOut {
+		s.opCtxMu.Unlock()
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(s.opCtx)
+	wg := s.opWG
+	wg.Add(1)
+	s.opCtxMu.Unlock()
+
+	stop := context.AfterFunc(reqCtx, cancel)
+	release := func() {
+		stop()
+		cancel()
+		wg.Done()
+	}
+	return ctx, release, true
+}
+
+func (s *Server) beginSignOut() (context.CancelFunc, *sync.WaitGroup, bool) {
 	s.opCtxMu.Lock()
 	defer s.opCtxMu.Unlock()
+	if s.signingOut {
+		return nil, nil, false
+	}
 	s.signingOut = true
-	return s.opCancel, s.opWG
+	return s.opCancel, s.opWG, true
 }
 
 func (s *Server) finishSignOut() {
 	s.opCtxMu.Lock()
 	defer s.opCtxMu.Unlock()
+	s.opGen++
 	s.opCtx, s.opCancel = context.WithCancel(s.appCtx)
 	s.opWG = &sync.WaitGroup{}
+	s.activeOps = make(map[string]uint64)
 	s.signingOut = false
 }
 
-func waitForWG(wg *sync.WaitGroup, timeout time.Duration) {
+func waitForWG(wg *sync.WaitGroup, timeout time.Duration) bool {
 	if wg == nil {
-		return
+		return true
 	}
 	done := make(chan struct{})
 	go func() {
@@ -187,7 +217,9 @@ func waitForWG(wg *sync.WaitGroup, timeout time.Duration) {
 	}()
 	select {
 	case <-done:
+		return true
 	case <-time.After(timeout):
+		return false
 	}
 }
 
@@ -300,28 +332,55 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
-	if sid := sessionIDFromContext(r.Context()); sid != "" {
+	sid := sessionIDFromContext(r.Context())
+	if ok, reason := s.runBackgroundOp("sign_in", func(ctx context.Context) {
+		_, _ = s.auth.GetGmailClient(ctx)
+	}); !ok {
+		if reason == "" {
+			reason = "Sign-in is already in progress"
+		}
+		writeError(w, http.StatusConflict, reason)
+		return
+	}
+	if sid != "" {
 		s.state.SetPendingAuthOwner(sid)
 	}
-	go func() {
-		_, _ = s.auth.GetGmailClient(s.appCtx)
-	}()
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signing_in"})
 }
 
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
-	cancel, wg := s.beginSignOut()
-	defer s.finishSignOut()
+	cancel, wg, ok := s.beginSignOut()
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is already in progress")
+		return
+	}
 
 	if cancel != nil {
 		cancel()
 	}
-	waitForWG(wg, 5*time.Second)
-
-	res := s.auth.SignOut()
 	s.sessions.clearAll()
 	clearSessionCookie(w)
-	writeJSON(w, http.StatusOK, res)
+
+	if waitForWG(wg, 5*time.Second) {
+		res := s.auth.SignOut()
+		s.finishSignOut()
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	// Operations are still draining: keep the sign-out gate closed until they
+	// actually finish, then reset state and reopen operations.
+	go func() {
+		wg.Wait()
+		_ = s.auth.SignOut()
+		s.sessions.clearAll()
+		s.finishSignOut()
+	}()
+	writeJSON(w, http.StatusAccepted, models.SignOutResult{
+		Success:        true,
+		Message:        "Signed out; waiting for active operations to finish",
+		ResultsCleared: false,
+	})
 }
 
 func (s *Server) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +389,13 @@ func (s *Server) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s.gmail.UnsubscribeSingle(r.Context(), req.Domain, req.Link))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+	writeJSON(w, http.StatusOK, s.gmail.UnsubscribeSingle(ctx, req.Domain, req.Link))
 }
 
 func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request) {
@@ -417,7 +482,14 @@ func (s *Server) handleDeleteEmails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, s.gmail.DeleteEmailsBySender(r.Context(), trimmedSender))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+
+	writeJSON(w, http.StatusOK, s.gmail.DeleteEmailsBySender(ctx, trimmedSender))
 }
 
 func (s *Server) handleDeleteEmailsBulk(w http.ResponseWriter, r *http.Request) {
@@ -480,7 +552,14 @@ func (s *Server) handleCreateLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, s.gmail.CreateLabel(r.Context(), req.Name))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+
+	writeJSON(w, http.StatusOK, s.gmail.CreateLabel(ctx, req.Name))
 }
 
 func (s *Server) handleDeleteLabel(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +569,14 @@ func (s *Server) handleDeleteLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, s.gmail.DeleteLabel(r.Context(), labelID))
+	ctx, release, ok := s.beginSyncOp(r.Context())
+	if !ok {
+		writeError(w, http.StatusConflict, "Sign-out is in progress")
+		return
+	}
+	defer release()
+
+	writeJSON(w, http.StatusOK, s.gmail.DeleteLabel(ctx, labelID))
 }
 
 func (s *Server) handleApplyLabel(w http.ResponseWriter, r *http.Request) {

@@ -321,3 +321,39 @@ func TestEmptyBulkDeleteAndDownloadRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestSignOutGatesSyncOpsAndConcurrentSignOut(t *testing.T) {
+	srv, _, _, _ := newTestServer(t)
+
+	// Simulate an active sign-out in progress.
+	_, _, ok := srv.beginSignOut()
+	if !ok {
+		t.Fatalf("expected first beginSignOut to succeed")
+	}
+	defer srv.finishSignOut()
+
+	// Concurrent sign-out must be rejected with 409.
+	wOut2 := doRequest(srv, http.MethodPost, "/api/sign-out", "")
+	if wOut2.Code != http.StatusConflict {
+		t.Errorf("concurrent POST /api/sign-out status = %d, want 409", wOut2.Code)
+	}
+
+	// Synchronous mutations and sign-in must be rejected with 409 while signingOut.
+	cases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/sign-in", ""},
+		{http.MethodPost, "/api/delete-emails", `{"sender":"a@example.com"}`},
+		{http.MethodPost, "/api/unsubscribe", `{"domain":"example.com","link":"https://example.com/unsub"}`},
+		{http.MethodPost, "/api/labels", `{"name":"Receipts"}`},
+		{http.MethodDelete, "/api/labels/Label_1", ""},
+	}
+	for _, tc := range cases {
+		w := doRequest(srv, tc.method, tc.path, tc.body)
+		if w.Code != http.StatusConflict {
+			t.Errorf("%s %s during sign-out status = %d, want 409", tc.method, tc.path, w.Code)
+		}
+	}
+}
